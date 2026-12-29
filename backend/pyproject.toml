@@ -1,0 +1,38 @@
+[project]
+name = "cooldown-backend"
+version = "0.1.0"
+requires-python = ">=3.13"
+dependencies = [
+    "alembic>=1.20,<2",
+    "argon2-cffi>=25.1",
+    "email-validator>=2.4,<3",
+    "fastapi>=0.170,<1",
+    "httpx>=0.29,<1",
+    "psycopg[binary]>=3.3,<4",
+    "pydantic-settings>=2.16,<3",
+    "pyjwt[crypto]>=2.15,<3",
+    "sqlalchemy>=2.1,<3",
+    "stripe>=17.2,<18",
+    "uvicorn>=0.58,<1",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=9.2,<10", "ruff>=0.17,<1"]
+
+[build-system]
+requires = ["setuptools>=80"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["app"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 110
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+# FastAPI declares dependencies as default arguments.
+ignore = ["B008"]
