@@ -32,6 +32,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - **D2-07** — During a hard lock apps can be added but not removed until the lock ends.
 - The desktop app needs the service to create locks and no longer closes apps itself.
 
+### Removed
+- The old MSIX project and its build output, replaced by the installer. This also closes **D2-08**.
+
 ---
 
 # Phase 2 (v0.3.x) — Planned Items from DX-ID System

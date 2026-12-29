@@ -57,7 +57,7 @@ dotnet run --project src/Cooldown.Service -- --console
 
 Uninstalling leaves `%ProgramData%\CooldownGG` (saved lock and emergency unlock log) and `%AppData%\CooldownGG` (app list and settings).
 
-The installer is not code signed yet, so Windows SmartScreen warns about it. The older MSIX project in `src/Cooldown.Desktop.Package` does not include the service and is not used.
+The installer is not code signed yet, so Windows SmartScreen warns about it.
 
 ## Running the console proof of concept
 
