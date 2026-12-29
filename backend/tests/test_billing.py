@@ -12,7 +12,7 @@ from conftest import EMAIL, PASSWORD
 from sqlalchemy import func, select, update
 
 from app import billing
-from app.config import Settings, get_settings
+from app.config import Settings
 from app.main import app
 from app.models import Subscription, User, now
 
@@ -87,9 +87,8 @@ def entitlement(client, headers):
     return client.get("/v1/entitlement", headers=headers).json()
 
 
-def test_checkout_and_portal_are_accepted_by_stripe(api, client, db, monkeypatch):
+def test_checkout_and_portal_are_accepted_by_stripe(api, client, db):
     """stripe-mock refuses parameters that are not in Stripe's API."""
-    monkeypatch.setattr(get_settings(), "stripe_managed_payments", True)
     headers = api.signed_up()
     assert client.post("/v1/billing/portal", headers=headers).status_code == 409
     response = client.post("/v1/billing/checkout", headers=headers)
@@ -120,6 +119,7 @@ def test_paying_early_keeps_the_trial_days(api, client, db, monkeypatch, hours_l
     db.execute(update(User).values(trial_ends_at=now() + timedelta(hours=hours_left)))
     db.commit()
     assert client.post("/v1/billing/checkout", headers=headers).status_code == 200
+    assert sent["managed_payments"] == {"enabled": True}
     assert ("trial_end" in sent["subscription_data"]) == keeps_trial
 
 

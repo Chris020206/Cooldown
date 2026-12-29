@@ -23,7 +23,7 @@ class Settings(BaseSettings):
     stripe_webhook_secret: SecretStr | None = None
     stripe_price_id: str | None = None
     # Stripe as merchant of record: it handles VAT, receipts and disputes for an extra fee.
-    stripe_managed_payments: bool = False
+    stripe_managed_payments: bool = True
     # Only for tests, to reach stripe-mock.
     stripe_api_base: str | None = None
 

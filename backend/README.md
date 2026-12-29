@@ -45,5 +45,5 @@ Build the `Dockerfile`. It applies database migrations and then starts the serve
 
 1. Set the variables in `.env.example`, with `ENVIRONMENT=production`. The server refuses to start if one is missing.
 2. Set `FORWARDED_ALLOW_IPS` to the host's proxy, or `*` if only that proxy can reach the server. Otherwise everyone shares one address in the rate limits.
-3. In Stripe, create a monthly price, turn on the customer portal, and add a webhook to `https://<server>/v1/stripe/webhook` for all `customer.subscription.*` events.
+3. In Stripe, activate [Managed Payments](https://docs.stripe.com/payments/managed-payments/set-up), which makes Stripe the seller that handles VAT. Create a product with the tax code `txcd_10103100` (downloaded software subscription for personal use) and a monthly price. Turn on the customer portal, and add a webhook to `https://<server>/v1/stripe/webhook` for all `customer.subscription.*` events.
 4. Run `python -m app.cleanup` once a day. It deletes expired codes and tokens, unconfirmed accounts after 7 days and account events after a year.
