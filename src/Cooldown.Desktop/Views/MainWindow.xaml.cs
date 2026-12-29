@@ -1,7 +1,5 @@
-using System;
+using System.ComponentModel;
 using System.Windows;
-using Cooldown.Desktop.Services;
-using Cooldown.Desktop.IPC;
 using Cooldown.Desktop.ViewModels;
 
 namespace Cooldown.Desktop.Views;
@@ -9,35 +7,45 @@ namespace Cooldown.Desktop.Views;
 public partial class MainWindow : Window
 {
     private readonly MainViewModel _viewModel;
-    private readonly ToastNotificationService _toastService;
+    private bool _exiting;
 
-    public MainWindow()
+    public MainWindow(MainViewModel viewModel)
     {
         InitializeComponent();
-        var configService = new BlockerConfigService();
-        var ipcClient = new NamedPipeClient();
-        _viewModel = new MainViewModel(configService, ipcClient, Dispatcher);
-        DataContext = _viewModel;
-        _toastService = new ToastNotificationService();
-        _viewModel.ToastRequested += OnToastRequested;
-        Loaded += OnLoadedAsync;
-        Closed += OnClosedAsync;
+        _viewModel = viewModel;
+        DataContext = viewModel;
     }
 
-    private async void OnLoadedAsync(object sender, RoutedEventArgs e)
+    public void ShowFromTray()
     {
-        await _viewModel.InitializeAsync();
+        Show();
+        if (WindowState == WindowState.Minimized)
+        {
+            WindowState = WindowState.Normal;
+        }
+
+        Activate();
     }
 
-    private async void OnClosedAsync(object? sender, EventArgs e)
+    public void Exit()
     {
-        _viewModel.ToastRequested -= OnToastRequested;
-        _toastService.Dispose();
+        _exiting = true;
+        Close();
+    }
+
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        base.OnClosing(e);
+        if (!_exiting && _viewModel.Settings.CloseToTray)
+        {
+            e.Cancel = true;
+            Hide();
+        }
+    }
+
+    protected override async void OnClosed(EventArgs e)
+    {
+        base.OnClosed(e);
         await _viewModel.DisposeAsync();
-    }
-
-    private void OnToastRequested(object? sender, ToastNotificationEventArgs e)
-    {
-        _toastService.Show(e.Title, e.Message);
     }
 }

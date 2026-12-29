@@ -5,7 +5,7 @@ This repository contains the building blocks for Cooldown.GG, a Windows applicat
 ## Highlights
 
 - **Shared blocking engine** – `Cooldown.Blocker.Core` exposes a reusable API for creating locks, monitoring running processes, and terminating offenders with process-tree aware enforcement and WMI fallbacks.
-- **Desktop dashboard (WPF)** – `Cooldown.Desktop` provides a dark, gaming-inspired UI where users can start soft or hard locks, monitor countdowns in real time, curate the blocked app list, and review recent enforcement activity.
+- **Desktop dashboard (WPF)** – `Cooldown.Desktop` lets users start soft or hard locks, follow the countdown, choose which apps to block, see recent activity and, as a last resort, end a hard lock with the emergency unlock.
 - **Console PoC retained** – `BlockerPoC` still offers the lightweight CLI demonstrated in early testing, now powered by the shared engine so new engine improvements automatically flow to the command-line tool.
 - **Config persistence** – Both the desktop app and the PoC load or bootstrap a JSON configuration describing blocked apps and monitoring behavior. The desktop app stores user settings in `%AppData%\CooldownGG` while the PoC continues to use its local folder for easy iteration.
 - **Future roadmap documented** – The long-term plan that spans Windows services, persistence, backend billing, and post-MVP features lives in [`docs/WBS.md`](docs/WBS.md).

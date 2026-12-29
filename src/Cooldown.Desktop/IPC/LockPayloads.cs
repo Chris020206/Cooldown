@@ -99,6 +99,24 @@ public sealed class LockStateChangedEventPayload
     public string? Reason { get; set; }
 }
 
+public sealed class EmergencyUnlockRequestResponse
+{
+    [JsonPropertyName("secondsLeft")]
+    public int SecondsLeft { get; set; }
+}
+
+public sealed class EmergencyUnlockConfirmRequest
+{
+    [JsonPropertyName("reason")]
+    public string Reason { get; set; } = string.Empty;
+}
+
+public sealed class EmergencyUnlockConfirmResponse
+{
+    [JsonPropertyName("unlocked")]
+    public bool Unlocked { get; set; }
+}
+
 public sealed class UpdateBlockedAppsRequest
 {
     [JsonPropertyName("blockedApps")]

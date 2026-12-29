@@ -4,7 +4,7 @@ public interface ILockStateManager
 {
     /// <summary>
     /// Raised after the lock changed. The state is null when no lock is active.
-    /// The reason is one of "Created", "Updated", "Canceled", "Expired" or "Rehydrated".
+    /// The reason is one of "Created", "Updated", "Canceled", "Expired", "EmergencyUnlocked" or "Rehydrated".
     /// </summary>
     event Action<LockState?, string>? LockChanged;
 
@@ -31,6 +31,11 @@ public interface ILockStateManager
     /// </summary>
     /// <exception cref="HardLockActiveException">A hard lock is active.</exception>
     Task<LockState?> CancelLockAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Ends any lock, including a hard one. Only <see cref="EmergencyUnlock"/> may call this.
+    /// </summary>
+    Task EmergencyUnlockAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Restores a persisted lock after a service or computer restart.

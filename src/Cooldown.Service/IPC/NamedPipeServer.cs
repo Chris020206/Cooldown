@@ -23,6 +23,7 @@ public sealed class NamedPipeServer : INamedPipeServer
 
     private readonly ILogger<NamedPipeServer> _logger;
     private readonly ILockStateManager _lockStateManager;
+    private readonly EmergencyUnlock _emergencyUnlock;
     private readonly string _pipeName;
     private readonly JsonSerializerOptions _serializerOptions = new()
     {
@@ -31,10 +32,11 @@ public sealed class NamedPipeServer : INamedPipeServer
     private readonly ConcurrentDictionary<Guid, Client> _clients = new();
     private readonly DateTimeOffset _serviceStart = DateTimeOffset.UtcNow;
 
-    public NamedPipeServer(ILogger<NamedPipeServer> logger, ILockStateManager lockStateManager, IOptions<ServiceOptions> options)
+    public NamedPipeServer(ILogger<NamedPipeServer> logger, ILockStateManager lockStateManager, EmergencyUnlock emergencyUnlock, IOptions<ServiceOptions> options)
     {
         _logger = logger;
         _lockStateManager = lockStateManager;
+        _emergencyUnlock = emergencyUnlock;
         _pipeName = options.Value.PipeName;
         _lockStateManager.LockChanged += (state, reason) => _ = BroadcastAsync("Lock.StateChanged", new LockStateChangedEventPayload
         {
@@ -238,8 +240,40 @@ public sealed class NamedPipeServer : INamedPipeServer
             "Lock.Cancel" => await HandleLockCancelAsync(cancellationToken).ConfigureAwait(false),
             "Lock.Create" => await HandleLockCreateAsync(envelope.Payload, cancellationToken).ConfigureAwait(false),
             "Apps.UpdateBlocked" => await HandleUpdateBlockedAsync(envelope.Payload, cancellationToken).ConfigureAwait(false),
+            "EmergencyUnlock.Request" => await HandleEmergencyRequestAsync(cancellationToken).ConfigureAwait(false),
+            "EmergencyUnlock.Confirm" => await HandleEmergencyConfirmAsync(envelope.Payload, cancellationToken).ConfigureAwait(false),
+            "EmergencyUnlock.Abort" => HandleEmergencyAbort(),
             _ => CommandResponse.FromError("NotImplemented", "Command not implemented in this phase.")
         };
+    }
+
+    private async Task<object> HandleEmergencyRequestAsync(CancellationToken cancellationToken)
+    {
+        var secondsLeft = await _emergencyUnlock.RequestAsync(cancellationToken).ConfigureAwait(false);
+        return secondsLeft == null
+            ? CommandResponse.FromError("NoActiveLock", "No lock is active.")
+            : new CommandResponse { Success = true, Result = new { secondsLeft } };
+    }
+
+    private async Task<object> HandleEmergencyConfirmAsync(JsonElement payload, CancellationToken cancellationToken)
+    {
+        var reason = payload.ValueKind == JsonValueKind.Object
+            ? payload.Deserialize<EmergencyUnlockConfirmRequest>(_serializerOptions)?.Reason
+            : null;
+        return await _emergencyUnlock.ConfirmAsync(reason, cancellationToken).ConfigureAwait(false) switch
+        {
+            EmergencyUnlockResult.Unlocked => new CommandResponse { Success = true, Result = new { unlocked = true } },
+            EmergencyUnlockResult.TooEarly => CommandResponse.FromError("TooEarly", "The waiting time is not over yet."),
+            EmergencyUnlockResult.ReasonRequired => CommandResponse.FromError("ReasonRequired",
+                $"Write a reason of {EmergencyUnlock.MinReasonLength} to {EmergencyUnlock.MaxReasonLength} characters."),
+            _ => CommandResponse.FromError("NotRequested", "Start the emergency unlock again.")
+        };
+    }
+
+    private object HandleEmergencyAbort()
+    {
+        _emergencyUnlock.Abort();
+        return new CommandResponse { Success = true, Result = new { aborted = true } };
     }
 
     private object BuildPingResponse()

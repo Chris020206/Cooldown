@@ -50,6 +50,9 @@ public static class Program
                 services.AddSingleton<ILockStateRepository>(sp => new SqliteLockStateRepository(DatabasePath(sp), sp.GetService<ILogger<SqliteLockStateRepository>>()));
                 services.AddSingleton<ISettingsRepository>(sp => new SqliteSettingsRepository(DatabasePath(sp), sp.GetService<ILogger<SqliteSettingsRepository>>()));
 
+                services.AddSingleton<IRelapseEventRepository>(sp => new SqliteRelapseEventRepository(DatabasePath(sp)));
+
+                services.AddSingleton<EmergencyUnlock>();
                 services.AddSingleton<ILockStateManager, SqliteLockStateManager>();
                 services.AddSingleton<INamedPipeServer, NamedPipeServer>();
                 services.AddSingleton<IBlockingEngine, CoreBlockingEngine>();
