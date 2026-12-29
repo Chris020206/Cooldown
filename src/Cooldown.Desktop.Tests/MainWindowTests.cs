@@ -363,6 +363,8 @@ public sealed class MainWindowTests
 
             window ??= Window;
             window.UpdateLayout();
+            // Lets a window that fits its content finish resizing.
+            window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
             var content = (FrameworkElement)window.Content;
             var width = content.ActualWidth + content.Margin.Left + content.Margin.Right;
             var height = content.ActualHeight + content.Margin.Top + content.Margin.Bottom;
@@ -370,7 +372,7 @@ public sealed class MainWindowTests
             using (var context = visual.RenderOpen())
             {
                 context.DrawRectangle(window.Background, null, new Rect(0, 0, width, height));
-                context.DrawRectangle(new VisualBrush(content) { Stretch = Stretch.None }, null, new Rect(content.Margin.Left, content.Margin.Top, content.ActualWidth, content.ActualHeight));
+                context.DrawRectangle(new VisualBrush(content) { Stretch = Stretch.None, AlignmentX = AlignmentX.Left, AlignmentY = AlignmentY.Top }, null, new Rect(content.Margin.Left, content.Margin.Top, content.ActualWidth, content.ActualHeight));
             }
 
             var bitmap = new RenderTargetBitmap((int)(width * 1.5), (int)(height * 1.5), 144, 144, PixelFormats.Pbgra32);
