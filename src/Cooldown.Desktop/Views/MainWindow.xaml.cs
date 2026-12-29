@@ -7,6 +7,7 @@ namespace Cooldown.Desktop.Views;
 public partial class MainWindow : Window
 {
     private readonly MainViewModel _viewModel;
+    private AccountWindow? _accountWindow;
     private bool _exiting;
 
     public MainWindow(MainViewModel viewModel)
@@ -14,6 +15,19 @@ public partial class MainWindow : Window
         InitializeComponent();
         _viewModel = viewModel;
         DataContext = viewModel;
+        viewModel.Account.ShowRequested += (_, _) => ShowAccount();
+    }
+
+    private void ShowAccount()
+    {
+        if (_accountWindow == null)
+        {
+            _accountWindow = new AccountWindow(_viewModel.Account) { Owner = this };
+            _accountWindow.Closed += (_, _) => _accountWindow = null;
+            _accountWindow.Show();
+        }
+
+        _accountWindow.Activate();
     }
 
     public void ShowFromTray()

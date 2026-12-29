@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Threading;
 using System.Windows;
 using Cooldown.Desktop.IPC;
@@ -27,7 +28,8 @@ public partial class App : System.Windows.Application
         }
 
         var settings = new SettingsViewModel(new DesktopSettingsService(), new RegistryAutoStart());
-        var viewModel = new MainViewModel(new BlockerConfigService(), settings, new DialogConfirmationService(), new NamedPipeClient(), Dispatcher);
+        var account = new AccountViewModel(AccountServer.CreateClient(), OpenInBrowser);
+        var viewModel = new MainViewModel(new BlockerConfigService(), settings, account, new DialogConfirmationService(), new NamedPipeClient(), Dispatcher);
         var window = new MainWindow(viewModel);
         MainWindow = window;
 
@@ -52,6 +54,9 @@ public partial class App : System.Windows.Application
         _tray?.Dispose();
         base.OnExit(e);
     }
+
+    private static void OpenInBrowser(Uri url) =>
+        Process.Start(new ProcessStartInfo(url.AbsoluteUri) { UseShellExecute = true })?.Dispose();
 
     private static async Task InitializeAsync(MainViewModel viewModel)
     {

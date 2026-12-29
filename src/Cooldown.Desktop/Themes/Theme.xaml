@@ -117,6 +117,14 @@
         </Style.Triggers>
     </Style>
 
+    <Style TargetType="PasswordBox">
+        <Setter Property="Background" Value="#1c1f2e" />
+        <Setter Property="Foreground" Value="White" />
+        <Setter Property="CaretBrush" Value="White" />
+        <Setter Property="BorderBrush" Value="{StaticResource ControlBorder}" />
+        <Setter Property="Padding" Value="8,6" />
+    </Style>
+
     <Style TargetType="CheckBox">
         <Setter Property="Foreground" Value="White" />
         <Setter Property="VerticalContentAlignment" Value="Center" />

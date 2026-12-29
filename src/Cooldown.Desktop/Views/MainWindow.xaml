@@ -32,6 +32,8 @@
         </Grid.RowDefinitions>
 
         <DockPanel Margin="0,0,0,16">
+            <Button DockPanel.Dock="Right" Content="{Binding Account.Summary}" Command="{Binding Account.ShowCommand}" Margin="16,0,0,0"
+                    AutomationProperties.Name="Account" Visibility="{Binding Account.IsAvailable, Converter={StaticResource VisibleWhenTrue}}" />
             <TextBlock DockPanel.Dock="Right" x:Name="ServiceStatusText" Text="{Binding ServiceStatus}" VerticalAlignment="Center" Foreground="{StaticResource MutedText}" />
             <TextBlock Text="Cooldown.gg" FontSize="28" FontWeight="Bold" />
             <TextBlock Text="Take back control of your playtime" FontSize="16" Foreground="{StaticResource MutedText}" VerticalAlignment="Center" Margin="16,6,0,0" />
