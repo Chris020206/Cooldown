@@ -31,4 +31,20 @@ public sealed class LockIpcClient : ILockIpcClient
     {
         return _pipeClient.SendCommandAsync<UpdateBlockedAppsRequest, UpdateBlockedAppsResponse>("Apps.UpdateBlocked", request, cancellationToken);
     }
+
+    public Task<CommandResponse<EmergencyUnlockRequestResponse>> RequestEmergencyUnlockAsync(CancellationToken cancellationToken = default)
+    {
+        return _pipeClient.SendCommandAsync<object, EmergencyUnlockRequestResponse>("EmergencyUnlock.Request", new { }, cancellationToken);
+    }
+
+    public Task<CommandResponse<EmergencyUnlockConfirmResponse>> ConfirmEmergencyUnlockAsync(string reason, CancellationToken cancellationToken = default)
+    {
+        return _pipeClient.SendCommandAsync<EmergencyUnlockConfirmRequest, EmergencyUnlockConfirmResponse>(
+            "EmergencyUnlock.Confirm", new EmergencyUnlockConfirmRequest { Reason = reason }, cancellationToken);
+    }
+
+    public Task AbortEmergencyUnlockAsync(CancellationToken cancellationToken = default)
+    {
+        return _pipeClient.SendCommandAsync<object, object>("EmergencyUnlock.Abort", new { }, cancellationToken);
+    }
 }

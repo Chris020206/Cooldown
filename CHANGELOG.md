@@ -12,7 +12,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - VALORANT and the League of Legends match process are blocked along with the Riot Client.
 - Service tests, and a CI build on Windows that also installs and tests the real service.
 
+- Emergency unlock for hard locks: a 60 second wait and a written reason, logged locally as a relapse.
+- Tray icon, settings (start with Windows, close to tray, notifications, default duration) and an app icon.
+- Tests that open the real desktop window against the real service.
+
 ### Fixed
+- **D2-02** — Presets and custom duration can no longer be active at the same time.
+- **D2-03** — The activity list shows when locks start, end, are canceled or are ended by emergency unlock.
+- **D2-04** — Replacing an active lock or starting a hard lock asks for confirmation.
 - **D2-01** — Locks are restored after a restart, also when running as a Windows service.
 - **D2-05**, **D2-06** — Selecting only League of Legends blocks the game, client and launcher.
 - Hard locks can no longer be canceled, replaced by a weaker lock, or emptied by unticking apps.

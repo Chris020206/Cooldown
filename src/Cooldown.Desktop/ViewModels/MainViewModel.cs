@@ -13,7 +13,9 @@ namespace Cooldown.Desktop.ViewModels;
 public class MainViewModel : ObservableObject, IAsyncDisposable
 {
     private const int ActivityLogLimit = 50;
+    private const int MaxDurationMinutes = 7 * 24 * 60;
     private readonly BlockerConfigService _configService;
+    private readonly IConfirmationService _confirmation;
     private readonly INamedPipeClient _ipcClient;
     private readonly ILockIpcClient _lockIpcClient;
     private readonly Dispatcher _dispatcher;
@@ -22,27 +24,31 @@ public class MainViewModel : ObservableObject, IAsyncDisposable
     private BlockerConfig? _config;
     private LockState? _activeLock;
     private int _selectedDuration;
-    private int _customDurationMinutes;
+    private int _customDurationMinutes = 45;
+    private bool _useCustomDuration;
     private LockType _selectedLockType = LockType.Soft;
     private string _newAppName = string.Empty;
     private string _statusMessage = "Loading...";
-    private string _serviceStatus = "Service not checked.";
+    private string _serviceStatus = "Service not connected";
     private string? _errorMessage;
     private bool _isServiceConnected;
     private DateTimeOffset _lastToast;
 
     public event EventHandler<ToastNotificationEventArgs>? ToastRequested;
 
-    public MainViewModel(BlockerConfigService configService, INamedPipeClient ipcClient, Dispatcher dispatcher)
+    public MainViewModel(BlockerConfigService configService, SettingsViewModel settings, IConfirmationService confirmation, INamedPipeClient ipcClient, Dispatcher dispatcher)
     {
         _configService = configService;
+        _confirmation = confirmation;
+        Settings = settings;
         _ipcClient = ipcClient;
         _lockIpcClient = new LockIpcClient(_ipcClient);
         _dispatcher = dispatcher;
         PresetDurations = new ObservableCollection<int>(new[] { 5, 15, 30, 60, 120, 240 });
-        _selectedDuration = PresetDurations.First();
+        _selectedDuration = PresetDurations.Contains(settings.DefaultDurationMinutes) ? settings.DefaultDurationMinutes : PresetDurations.First();
 
         LockStatus = new LockStatusViewModel();
+        Emergency = new EmergencyUnlockViewModel(_lockIpcClient);
         BlockedApps = new ObservableCollection<BlockedAppViewModel>();
         ActivityLog = new ObservableCollection<ProcessEventViewModel>();
 
@@ -50,14 +56,16 @@ public class MainViewModel : ObservableObject, IAsyncDisposable
         {
             Interval = TimeSpan.FromSeconds(1)
         };
-        _timer.Tick += (_, _) => UpdateRemainingTime();
+        _timer.Tick += (_, _) =>
+        {
+            UpdateRemainingTime();
+            Emergency.Tick();
+        };
 
         CreateLockCommand = new AsyncRelayCommand(_ => CreateLockAsync(), _ => IsServiceConnected);
         CancelLockCommand = new AsyncRelayCommand(_ => CancelLockAsync(), _ => LockStatus.CanCancel);
         AddBlockedAppCommand = new AsyncRelayCommand(_ => AddBlockedAppAsync());
         RemoveBlockedAppCommand = new AsyncRelayCommand(app => RemoveBlockedAppAsync(app as BlockedAppViewModel));
-        SaveBlockedAppsCommand = new AsyncRelayCommand(_ => SaveConfigurationAsync());
-        PingServiceCommand = new AsyncRelayCommand(_ => PingServiceAsync());
 
         LockStatus.PropertyChanged += (_, _) => CancelLockCommand.RaiseCanExecuteChanged();
     }
@@ -80,9 +88,18 @@ public class MainViewModel : ObservableObject, IAsyncDisposable
 
     public AsyncRelayCommand RemoveBlockedAppCommand { get; }
 
-    public AsyncRelayCommand SaveBlockedAppsCommand { get; }
+    public SettingsViewModel Settings { get; }
 
-    public AsyncRelayCommand PingServiceCommand { get; }
+    public EmergencyUnlockViewModel Emergency { get; }
+
+    /// <summary>
+    /// True while the custom field decides the duration; the presets are then disabled.
+    /// </summary>
+    public bool UseCustomDuration
+    {
+        get => _useCustomDuration;
+        set => SetProperty(ref _useCustomDuration, value);
+    }
 
     public int SelectedDuration
     {
@@ -150,7 +167,7 @@ public class MainViewModel : ObservableObject, IAsyncDisposable
         _ipcClient.LockStateChanged += OnServiceLockStateChanged;
         _ipcClient.AppBlocked += OnAppBlocked;
         StatusMessage = "Connecting to the Cooldown service";
-        ServiceStatus = "Service not connected.";
+        ServiceStatus = "Service not connected";
         _ipcClient.Start();
     }
 
@@ -164,14 +181,14 @@ public class MainViewModel : ObservableObject, IAsyncDisposable
                 // The lock, if any, is owned by the service and still applies; only this view is out of touch.
                 LockStatus.CanCancel = false;
                 StatusMessage = "Reconnecting to the Cooldown service";
-                ServiceStatus = "Service not connected.";
+                ServiceStatus = "Service not connected";
                 return;
             }
 
             StatusMessage = "Ready";
             ErrorMessage = null;
             await RefreshLockStateAsync();
-            await PingServiceAsync();
+            ServiceStatus = "Service connected";
         });
     }
 
@@ -190,14 +207,24 @@ public class MainViewModel : ObservableObject, IAsyncDisposable
     {
         ErrorMessage = null;
 
-        var minutes = CustomDurationMinutes > 0 ? CustomDurationMinutes : SelectedDuration;
-        if (minutes <= 0)
+        var minutes = UseCustomDuration ? CustomDurationMinutes : SelectedDuration;
+        if (minutes is < 1 or > MaxDurationMinutes)
         {
-            ErrorMessage = "Choose a lock duration greater than zero.";
+            ErrorMessage = $"Choose a duration between 1 and {MaxDurationMinutes} minutes.";
             return;
         }
 
-        System.Diagnostics.Debug.WriteLine($"CreateLockAsync invoked. Type={SelectedLockType}, minutes={minutes}");
+        if (!BlockedApps.Any(a => a.Enabled))
+        {
+            ErrorMessage = "Select at least one app to block.";
+            return;
+        }
+
+        if (!ConfirmLock(minutes))
+        {
+            return;
+        }
+
         var response = await _lockIpcClient.CreateLockAsync(new LockCreateRequest
         {
             Type = SelectedLockType.ToString(),
@@ -207,8 +234,7 @@ public class MainViewModel : ObservableObject, IAsyncDisposable
 
         if (response.Success && response.Result != null)
         {
-            ApplyLockState(response.Result);
-            StatusMessage = $"{SelectedLockType} lock created for {minutes} minutes";
+            StatusMessage = $"{SelectedLockType} lock active";
             ErrorMessage = null;
             await RefreshLockStateAsync();
         }
@@ -220,9 +246,31 @@ public class MainViewModel : ObservableObject, IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Asks before anything the user cannot easily undo: replacing an active lock or starting a hard one.
+    /// </summary>
+    private bool ConfirmLock(int minutes)
+    {
+        var isHard = SelectedLockType == LockType.Hard;
+        var duration = FormatDuration(TimeSpan.FromMinutes(minutes));
+        if (_activeLock != null)
+        {
+            return _confirmation.Confirm(
+                "Replace the active lock?",
+                $"A {_activeLock.Type.ToString().ToLowerInvariant()} lock is active until {FormatTime(_activeLock.EndTime)}. " +
+                $"The new {SelectedLockType.ToString().ToLowerInvariant()} lock will last {duration} from now." +
+                (isHard ? " It cannot be canceled." : string.Empty),
+                "Replace lock");
+        }
+
+        return !isHard || _confirmation.Confirm(
+            "Start a hard lock?",
+            $"The selected apps will be blocked for {duration}. A hard lock cannot be canceled, only ended with the emergency unlock.",
+            "Start hard lock");
+    }
+
     private async Task CancelLockAsync()
     {
-        System.Diagnostics.Debug.WriteLine("CancelLockAsync invoked.");
         var response = await _lockIpcClient.CancelLockAsync(new LockCancelRequest());
         if (response.Success && response.Result != null && response.Result.Canceled)
         {
@@ -233,7 +281,7 @@ public class MainViewModel : ObservableObject, IAsyncDisposable
         else
         {
             var err = response.Error;
-            ErrorMessage = err != null ? $"Service error: {err.Code} - {err.Message}" : "Unable to cancel lock via service.";
+            ErrorMessage = err?.Message ?? "There is no lock to cancel.";
             StatusMessage = "Unable to cancel lock";
             await RefreshLockStateAsync();
         }
@@ -277,7 +325,6 @@ public class MainViewModel : ObservableObject, IAsyncDisposable
 
     private async Task RefreshLockStateAsync()
     {
-        System.Diagnostics.Debug.WriteLine("RefreshLockStateAsync invoked.");
         var response = await _lockIpcClient.GetLockStateAsync();
         if (response.Success && response.Result != null)
         {
@@ -292,7 +339,7 @@ public class MainViewModel : ObservableObject, IAsyncDisposable
         else
         {
             var err = response.Error;
-            ServiceStatus = err != null ? $"Service error: {err.Code} - {err.Message}" : "Service unavailable (lock state).";
+            ErrorMessage = err?.Message ?? "The lock state could not be read.";
         }
     }
 
@@ -350,57 +397,6 @@ public class MainViewModel : ObservableObject, IAsyncDisposable
             .ToArray();
     }
 
-    private async Task PingServiceAsync()
-    {
-        try
-        {
-            System.Diagnostics.Debug.WriteLine("PingServiceAsync invoked.");
-            var response = await _ipcClient.SendCommandAsync<object, PingResponsePayload>(
-                "Service.Ping",
-                new { clientVersion = "0.2.1-desktop" },
-                CancellationToken.None);
-
-            if (response.Success && response.Result != null)
-            {
-                ServiceStatus = $"Service v{response.Result.ServiceVersion}, protocol {response.Result.ProtocolVersion}, uptime {response.Result.UptimeSeconds}s";
-            }
-            else if (response.Error != null)
-            {
-                ServiceStatus = $"Service error: {response.Error.Code} - {response.Error.Message}";
-            }
-            else
-            {
-                ServiceStatus = "Service ping returned an unknown response.";
-            }
-        }
-        catch (Exception ex)
-        {
-            ServiceStatus = $"Service unavailable ({ex.Message}).";
-        }
-    }
-
-    private void ApplyLockState(LockCreateResponse response)
-    {
-        _activeLock = new LockState
-        {
-            IsActive = true,
-            Type = Enum.TryParse<LockType>(response.Type, true, out var parsed) ? parsed : LockType.Soft,
-            StartTime = response.StartedAtUtc,
-            EndTime = response.ExpiresAtUtc,
-            DurationMinutes = response.DurationSeconds / 60
-        };
-
-        LockStatus.IsActive = true;
-        LockStatus.LockType = _activeLock.Type.ToString();
-        LockStatus.CanCancel = _activeLock.Type == LockType.Soft;
-        LockStatus.EndsAt = response.ExpiresAtUtc.ToLocalTime().ToString("t");
-        UpdateRemainingTime();
-        if (!_timer.IsEnabled)
-        {
-            _timer.Start();
-        }
-    }
-
     private void ApplyLockState(LockStateDto dto)
     {
         _activeLock = new LockState
@@ -415,7 +411,8 @@ public class MainViewModel : ObservableObject, IAsyncDisposable
         LockStatus.IsActive = true;
         LockStatus.LockType = _activeLock.Type.ToString();
         LockStatus.CanCancel = _activeLock.Type == LockType.Soft;
-        LockStatus.EndsAt = dto.ExpiresAtUtc.ToLocalTime().ToString("t");
+        LockStatus.EndsAt = FormatTime(dto.ExpiresAtUtc);
+        Emergency.IsAvailable = _activeLock.Type == LockType.Hard;
         UpdateRemainingTime();
         if (!_timer.IsEnabled)
         {
@@ -431,6 +428,7 @@ public class MainViewModel : ObservableObject, IAsyncDisposable
         LockStatus.Remaining = "--";
         LockStatus.EndsAt = "--";
         LockStatus.CanCancel = false;
+        Emergency.IsAvailable = false;
         _timer.Stop();
     }
 
@@ -455,28 +453,33 @@ public class MainViewModel : ObservableObject, IAsyncDisposable
     {
         _ = _dispatcher.InvokeAsync(() =>
         {
-            if (!payload.HasActiveLock || payload.Lock == null)
+            var message = payload.Reason switch
+            {
+                "Created" when payload.Lock != null => $"{payload.Lock.Type} lock started, ends {FormatTime(payload.Lock.ExpiresAtUtc)}",
+                "Canceled" => "Lock canceled",
+                "Expired" => $"Lock ended at {DateTime.Now:t}",
+                "EmergencyUnlocked" => "Emergency unlock used",
+                _ => null
+            };
+
+            if (payload.Lock is { } active)
+            {
+                ApplyLockState(active);
+            }
+            else
             {
                 ClearLockDisplay();
-                StatusMessage = payload.Reason switch
-                {
-                    "Expired" => "Lock expired",
-                    "Canceled" => "Lock canceled",
-                    _ => "No active lock"
-                };
-                return;
             }
 
-            ApplyLockState(payload.Lock);
-            var reason = payload.Reason;
-            StatusMessage = reason switch
+            if (message != null)
             {
-                "Created" => "Lock created",
-                "Updated" => StatusMessage,
-                "Canceled" => "Lock canceled",
-                "Expired" => "Lock expired",
-                _ => "Lock state updated"
-            };
+                StatusMessage = message;
+                AddActivity("Lock", message);
+                if (payload.Reason == "Expired")
+                {
+                    Notify("Your lock has ended.");
+                }
+            }
         });
     }
 
@@ -490,7 +493,9 @@ public class MainViewModel : ObservableObject, IAsyncDisposable
                 remaining = TimeSpan.Zero;
             }
 
-            LockStatus.Remaining = $"{(int)remaining.TotalMinutes:D2}m {remaining.Seconds:D2}s";
+            LockStatus.Remaining = remaining.TotalHours >= 1
+                ? $"{(int)remaining.TotalHours}h {remaining.Minutes:D2}m {remaining.Seconds:D2}s"
+                : $"{remaining.Minutes:D2}m {remaining.Seconds:D2}s";
         }
         else
         {
@@ -503,28 +508,62 @@ public class MainViewModel : ObservableObject, IAsyncDisposable
     {
         _ = _dispatcher.InvokeAsync(() =>
         {
-            ActivityLog.Insert(0, new ProcessEventViewModel
-            {
-                Timestamp = DateTimeOffset.Now,
-                ProcessName = payload.ProcessName,
-                Message = payload.Message
-            });
-
-            while (ActivityLog.Count > ActivityLogLimit)
-            {
-                ActivityLog.RemoveAt(ActivityLog.Count - 1);
-            }
+            AddActivity(payload.ProcessName, payload.Message);
 
             // One notification per burst: closing a launcher usually ends several processes at once.
-            if (payload.Terminated && _config?.EnableToastNotifications == true &&
+            if (payload.Terminated &&
                 DateTimeOffset.Now - _lastToast > TimeSpan.FromSeconds(10))
             {
                 _lastToast = DateTimeOffset.Now;
-                ToastRequested?.Invoke(this, new ToastNotificationEventArgs(
-                    "Cooldown.gg",
-                    $"{payload.ProcessName} was closed because a lock is active."));
+                Notify($"{payload.ProcessName} was closed because a lock is active.");
             }
         });
+    }
+
+    private void AddActivity(string title, string message)
+    {
+        ActivityLog.Insert(0, new ProcessEventViewModel
+        {
+            Timestamp = DateTimeOffset.Now,
+            ProcessName = title,
+            Message = message
+        });
+
+        while (ActivityLog.Count > ActivityLogLimit)
+        {
+            ActivityLog.RemoveAt(ActivityLog.Count - 1);
+        }
+    }
+
+    private void Notify(string message)
+    {
+        if (Settings.ShowNotifications)
+        {
+            ToastRequested?.Invoke(this, new ToastNotificationEventArgs("Cooldown.gg", message));
+        }
+    }
+
+    private static string FormatTime(DateTimeOffset time)
+    {
+        var local = time.ToLocalTime();
+        return local.Date == DateTime.Today ? local.ToString("t") : local.ToString("ddd t");
+    }
+
+    private static string FormatDuration(TimeSpan duration)
+    {
+        var hours = (int)duration.TotalHours;
+        var parts = new List<string>();
+        if (hours > 0)
+        {
+            parts.Add(hours == 1 ? "1 hour" : $"{hours} hours");
+        }
+
+        if (duration.Minutes > 0)
+        {
+            parts.Add(duration.Minutes == 1 ? "1 minute" : $"{duration.Minutes} minutes");
+        }
+
+        return string.Join(" ", parts);
     }
 
     public async ValueTask DisposeAsync()

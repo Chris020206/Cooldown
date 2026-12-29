@@ -173,6 +173,12 @@ Request/Response/Event correlation:
 }
 ```
 
+### 4.7 Emergency unlock
+Ends a hard lock early. The service enforces every step and logs the unlock as a relapse in its database.
+- `EmergencyUnlock.Request` (`{}`) starts the wait and returns `{ "secondsLeft": 60 }`. Repeating it does not restart the wait. Error: `NoActiveLock`.
+- `EmergencyUnlock.Confirm` (`{ "reason": "..." }`, 10 to 500 characters) unlocks once the wait is over, for up to 5 minutes. Errors: `TooEarly`, `ReasonRequired`, `NotRequested`.
+- `EmergencyUnlock.Abort` (`{}`) drops the request. A new lock also drops it.
+
 ## 5. Events / Notifications (Service -> Desktop)
 
 ### 5.1 Lock.StateChanged
@@ -200,7 +206,7 @@ Request/Response/Event correlation:
     "remainingSeconds": 900,
     "blockedApps": [ "steam.exe", "riotclientservices.exe" ]
   },
-  "reason": "Created"               // "Created" | "Updated" | "Canceled" | "Expired" | "Rehydrated" (optional)
+  "reason": "Created"               // "Created" | "Updated" | "Canceled" | "Expired" | "EmergencyUnlocked" | "Rehydrated" (optional)
 }
 ```
 
@@ -260,7 +266,6 @@ Notes:
 
 ## 10. Future Extensions (Phase 3+ ideas)
 - `Lock.Extend` — extend current lock duration.
-- `EmergencyUnlock.Request` — friction-based unlock flow.
 - `Service.TamperEvent` — notify of tamper detection.
 - `Stats.GetSummary` — daily/weekly stats queries.
 - Binary payload optimization or length-prefixed framing for higher throughput if needed later.

@@ -14,9 +14,9 @@ public class BlockerConfigService
 
     private readonly string _configPath;
 
-    public BlockerConfigService()
+    public BlockerConfigService(string? directory = null)
     {
-        var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "CooldownGG");
+        var root = directory ?? UserDataPaths.Directory;
         Directory.CreateDirectory(root);
         _configPath = Path.Combine(root, ConfigFileName);
     }

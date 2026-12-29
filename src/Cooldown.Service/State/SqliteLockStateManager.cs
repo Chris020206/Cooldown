@@ -99,6 +99,14 @@ public sealed class SqliteLockStateManager : ILockStateManager
         return canceled;
     }
 
+    public Task EmergencyUnlockAsync(CancellationToken cancellationToken = default) =>
+        RunAsync(async () =>
+        {
+            await ClearAsync(cancellationToken).ConfigureAwait(false);
+            _logger.LogWarning("Lock ended by emergency unlock.");
+            return (null, "EmergencyUnlocked");
+        }, cancellationToken);
+
     public Task RestoreAsync(CancellationToken cancellationToken = default) =>
         RunAsync(async () =>
         {

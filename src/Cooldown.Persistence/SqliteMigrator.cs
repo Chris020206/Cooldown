@@ -19,7 +19,8 @@ public sealed class SqliteMigrator
         {
             new CreateLockStateMigration(),
             new CreateSettingsMigration(),
-            new CreateSchemaVersionMigration()
+            new CreateSchemaVersionMigration(),
+            new CreateRelapseEventsMigration()
         }.OrderBy(m => m.Version).ToArray();
     }
 
@@ -164,6 +165,25 @@ public sealed class SqliteMigrator
 
             await using var cmd = connection.CreateCommand();
             cmd.CommandText = sql;
+            await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private sealed class CreateRelapseEventsMigration : ISqliteMigration
+    {
+        public int Version => 4;
+        public string Description => "Create RelapseEvents";
+
+        public async Task ApplyAsync(SqliteConnection connection, CancellationToken cancellationToken)
+        {
+            await using var cmd = connection.CreateCommand();
+            cmd.CommandText = @"CREATE TABLE IF NOT EXISTS RelapseEvents (
+                Id INTEGER PRIMARY KEY AUTOINCREMENT,
+                OccurredAtUtc TEXT NOT NULL,
+                LockType TEXT NOT NULL,
+                RemainingSeconds INTEGER NOT NULL,
+                Reason TEXT NOT NULL
+              );";
             await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
     }

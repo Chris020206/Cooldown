@@ -179,13 +179,54 @@ public sealed class ServiceTests : IAsyncLifetime
         Assert.Equal("InvalidArguments", (await CreateLockAsync(client, "7", 60)).Error?.Code);
     }
 
+    [Fact]
+    public async Task EmergencyUnlock_NeedsWaitAndReason_AndIsLogged()
+    {
+        const string reason = "My team needs me for a work call";
+        var client = await ConnectAsync();
+        Assert.Equal("NoActiveLock", (await client.Lock.RequestEmergencyUnlockAsync()).Error?.Code);
+        await CreateLockAsync(client, "Hard", 3600, "app");
+
+        Assert.Equal("NotRequested", (await client.Lock.ConfirmEmergencyUnlockAsync(reason)).Error?.Code);
+        Assert.Equal(2, (await client.Lock.RequestEmergencyUnlockAsync()).Result!.SecondsLeft);
+        Assert.Equal("TooEarly", (await client.Lock.ConfirmEmergencyUnlockAsync(reason)).Error?.Code);
+        await Task.Delay(2100);
+        Assert.Equal("ReasonRequired", (await client.Lock.ConfirmEmergencyUnlockAsync("  please  ")).Error?.Code);
+        Assert.True((await client.GetLockStateAsync()).Result!.HasActiveLock);
+
+        Assert.True((await client.Lock.ConfirmEmergencyUnlockAsync(reason)).Result!.Unlocked);
+        Assert.False((await client.GetLockStateAsync()).Result!.HasActiveLock);
+        var relapse = Assert.Single(await new SqliteRelapseEventRepository(DatabasePath).GetAllAsync());
+        Assert.Equal(reason, relapse.Reason);
+        Assert.Equal("Hard", relapse.LockType);
+        Assert.InRange(relapse.RemainingSeconds, 3500, 3600);
+    }
+
+    [Fact]
+    public async Task EmergencyUnlock_RequestDoesNotCarryOver()
+    {
+        const string reason = "My team needs me for a work call";
+        var client = await ConnectAsync();
+        await CreateLockAsync(client, "Hard", 600, "app");
+        await client.Lock.RequestEmergencyUnlockAsync();
+        await CreateLockAsync(client, "Hard", 3600, "app");
+        await Task.Delay(2100);
+        Assert.Equal("NotRequested", (await client.Lock.ConfirmEmergencyUnlockAsync(reason)).Error?.Code);
+
+        await client.Lock.RequestEmergencyUnlockAsync();
+        await client.Lock.AbortEmergencyUnlockAsync();
+        await Task.Delay(2100);
+        Assert.Equal("NotRequested", (await client.Lock.ConfirmEmergencyUnlockAsync(reason)).Error?.Code);
+    }
+
     private async Task StartServiceAsync()
     {
         _host = Program.CreateHostBuilder(Array.Empty<string>())
             .ConfigureAppConfiguration(config => config.AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["Service:PipeName"] = _pipeName,
-                ["Service:DatabasePath"] = DatabasePath
+                ["Service:DatabasePath"] = DatabasePath,
+                ["Service:EmergencyUnlockWaitSeconds"] = "2"
             }))
             .Build();
         await _host.StartAsync();
@@ -263,6 +304,8 @@ public sealed class ServiceTests : IAsyncLifetime
             _pipe = pipe;
             _lock = new LockIpcClient(pipe);
         }
+
+        public LockIpcClient Lock => _lock;
 
         public Task<CommandResponse<LockCreateResponse>> CreateLockAsync(LockCreateRequest request) => _lock.CreateLockAsync(request);
 
