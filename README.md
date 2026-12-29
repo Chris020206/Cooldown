@@ -14,7 +14,7 @@ This repository contains the building blocks for Cooldown.GG, a Windows applicat
 
 ```
 BlockerPoC/
-  BlockerPoC.csproj           -- .NET 8 console project using the shared engine
+  BlockerPoC.csproj           -- .NET 10 console project using the shared engine
   Program.cs                  -- Menu-driven CLI powered by the shared engine
   blocker-config.json         -- Sample configuration for console runs
 src/
@@ -27,8 +27,8 @@ README.md                     -- Project overview and usage instructions
 
 ## Prerequisites
 
-- Windows 10/11 device with the [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0) installed.
-- Visual Studio 2022 (17.8+) or Rider for running the WPF application.
+- Windows 10/11 device with the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) installed.
+- Visual Studio 2026 or Rider for running the WPF application.
 - Administrator privileges when executing locks so the engine can terminate protected processes.
 
 ## Running the WPF desktop app
@@ -51,15 +51,13 @@ The desktop app needs the Cooldown service, which owns the lock and closes block
 dotnet run --project src/Cooldown.Service -- --console
 ```
 
-To install it as a Windows service, publish it and register it from an administrator terminal:
+## Installer
 
-```bash
-dotnet publish src/Cooldown.Service -c Release -o C:\CooldownService
-sc.exe create CooldownService binPath= "C:\CooldownService\Cooldown.Service.exe" start= auto
-sc.exe start CooldownService
-```
+`installer/build.ps1` builds `installer/output/CooldownSetup-<version>.exe` (needs [Inno Setup 6](https://jrsoftware.org/isinfo.php)). It installs the desktop app and the service, and users do not need .NET. Running a newer installer upgrades in place and keeps an active lock. CI attaches a tested installer to every run.
 
-Remove it with `sc.exe stop CooldownService` and `sc.exe delete CooldownService`.
+Uninstalling leaves `%ProgramData%\CooldownGG` (saved lock and emergency unlock log) and `%AppData%\CooldownGG` (app list and settings).
+
+The installer is not code signed yet, so Windows SmartScreen warns about it. The older MSIX project in `src/Cooldown.Desktop.Package` does not include the service and is not used.
 
 ## Running the console proof of concept
 
