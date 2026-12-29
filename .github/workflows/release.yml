@@ -1,0 +1,34 @@
+# Publishes the installer that the website links to. Start it with: git tag v0.3.0 && git push origin v0.3.0
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Build installer
+        run: ./installer/build.ps1
+        env:
+          # Repository variables. Without them the app has no accounts.
+          COOLDOWN_API_URL: ${{ vars.COOLDOWN_API_URL }}
+          COOLDOWN_API_PUBLIC_KEY: ${{ vars.COOLDOWN_API_PUBLIC_KEY }}
+      - name: Publish release
+        run: |
+          $installer = "installer/output/CooldownSetup-$($env:GITHUB_REF_NAME.TrimStart('v')).exe"
+          if (-not (Test-Path $installer)) { throw 'The tag does not match the version in Directory.Build.props.' }
+          Copy-Item $installer CooldownSetup.exe
+          gh release create $env:GITHUB_REF_NAME CooldownSetup.exe --verify-tag --title "Cooldown $env:GITHUB_REF_NAME" --generate-notes
+          if ($LASTEXITCODE) { throw 'Publishing the release failed.' }
+        env:
+          GH_TOKEN: ${{ github.token }}
