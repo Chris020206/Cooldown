@@ -179,6 +179,17 @@ Ends a hard lock early. The service enforces every step and logs the unlock as a
 - `EmergencyUnlock.Confirm` (`{ "reason": "..." }`, 10 to 500 characters) unlocks once the wait is over, for up to 5 minutes. Errors: `TooEarly`, `ReasonRequired`, `NotRequested`.
 - `EmergencyUnlock.Abort` (`{}`) drops the request. A new lock also drops it.
 
+### 4.8 Stats.Get
+Returns the user's own statistics. `week` is today and the six days before it. Days follow the computer's time zone.
+```json
+{
+  "today": { "locks": 2, "lockedSeconds": 5400, "appsClosed": 3 },
+  "week": { "locks": 9, "lockedSeconds": 41400, "appsClosed": 12 },
+  "total": { "locks": 40, "lockedSeconds": 180000, "appsClosed": 61 }
+}
+```
+Processes that are closed within 10 seconds of each other count as one app.
+
 ## 5. Events / Notifications (Service -> Desktop)
 
 ### 5.1 Lock.StateChanged
@@ -267,7 +278,6 @@ Notes:
 ## 10. Future Extensions (Phase 3+ ideas)
 - `Lock.Extend` — extend current lock duration.
 - `Service.TamperEvent` — notify of tamper detection.
-- `Stats.GetSummary` — daily/weekly stats queries.
 - Binary payload optimization or length-prefixed framing for higher throughput if needed later.
 
 

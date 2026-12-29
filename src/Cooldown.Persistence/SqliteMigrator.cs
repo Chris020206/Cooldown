@@ -20,7 +20,8 @@ public sealed class SqliteMigrator
             new CreateLockStateMigration(),
             new CreateSettingsMigration(),
             new CreateSchemaVersionMigration(),
-            new CreateRelapseEventsMigration()
+            new CreateRelapseEventsMigration(),
+            new CreateStatsMigration()
         }.OrderBy(m => m.Version).ToArray();
     }
 
@@ -165,6 +166,28 @@ public sealed class SqliteMigrator
 
             await using var cmd = connection.CreateCommand();
             cmd.CommandText = sql;
+            await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private sealed class CreateStatsMigration : ISqliteMigration
+    {
+        public int Version => 5;
+        public string Description => "Create LockHistory and ClosedApps";
+
+        public async Task ApplyAsync(SqliteConnection connection, CancellationToken cancellationToken)
+        {
+            // Times are Unix seconds, so that SQLite can add them up.
+            await using var cmd = connection.CreateCommand();
+            cmd.CommandText = @"CREATE TABLE IF NOT EXISTS LockHistory (
+                Id INTEGER PRIMARY KEY AUTOINCREMENT,
+                StartedAt INTEGER NOT NULL,
+                EndsAt INTEGER NOT NULL
+              );
+              CREATE TABLE IF NOT EXISTS ClosedApps (
+                Id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ClosedAt INTEGER NOT NULL
+              );";
             await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
     }

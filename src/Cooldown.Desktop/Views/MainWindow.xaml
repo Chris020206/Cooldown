@@ -19,6 +19,14 @@
             <vm:CollapsedWhenTrueConverter x:Key="CollapsedWhenTrue" />
             <vm:NotConverter x:Key="Not" />
             <vm:MinutesConverter x:Key="Minutes" />
+            <Style x:Key="StatsValue" TargetType="TextBlock">
+                <Setter Property="TextAlignment" Value="Right" />
+                <Setter Property="Margin" Value="14,0,0,0" />
+            </Style>
+            <Style x:Key="StatsHeading" TargetType="TextBlock" BasedOn="{StaticResource StatsValue}">
+                <Setter Property="FontSize" Value="12" />
+                <Setter Property="Foreground" Value="{StaticResource MutedText}" />
+            </Style>
             <DataTemplate x:Key="MinutesTemplate">
                 <TextBlock Text="{Binding Converter={StaticResource Minutes}}" />
             </DataTemplate>
@@ -101,7 +109,13 @@
                 </ScrollViewer>
             </Border>
 
-            <Border Grid.Column="1" Style="{StaticResource Card}" Margin="0,0,16,0">
+            <Grid Grid.Column="1" Margin="0,0,16,0">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+
+            <Border Style="{StaticResource Card}" Margin="0,0,0,16">
                 <DockPanel>
                     <TextBlock DockPanel.Dock="Top" Text="Blocked apps" Style="{StaticResource SectionTitle}" />
                     <TextBlock DockPanel.Dock="Top" Text="Ticked apps are closed while a lock is active." Foreground="{StaticResource MutedText}" Margin="0,6,0,12" TextWrapping="Wrap" />
@@ -130,6 +144,42 @@
                     </ScrollViewer>
                 </DockPanel>
             </Border>
+
+            <Border Grid.Row="1" Style="{StaticResource Card}">
+                <StackPanel Grid.IsSharedSizeScope="True">
+                    <TextBlock Text="Statistics" Style="{StaticResource SectionTitle}" Margin="0,0,0,8" />
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition />
+                            <ColumnDefinition SharedSizeGroup="Today" Width="Auto" />
+                            <ColumnDefinition SharedSizeGroup="Week" Width="Auto" />
+                            <ColumnDefinition SharedSizeGroup="Total" Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="1" Text="Today" Style="{StaticResource StatsHeading}" />
+                        <TextBlock Grid.Column="2" Text="7 days" Style="{StaticResource StatsHeading}" />
+                        <TextBlock Grid.Column="3" Text="Total" Style="{StaticResource StatsHeading}" />
+                    </Grid>
+                    <ItemsControl ItemsSource="{Binding Stats.Rows}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate DataType="{x:Type vm:StatsRow}">
+                                <Grid Margin="0,6,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition />
+                                        <ColumnDefinition SharedSizeGroup="Today" Width="Auto" />
+                                        <ColumnDefinition SharedSizeGroup="Week" Width="Auto" />
+                                        <ColumnDefinition SharedSizeGroup="Total" Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="{Binding Label}" Foreground="{StaticResource MutedText}" />
+                                    <TextBlock Grid.Column="1" Text="{Binding Today}" Style="{StaticResource StatsValue}" />
+                                    <TextBlock Grid.Column="2" Text="{Binding Week}" Style="{StaticResource StatsValue}" />
+                                    <TextBlock Grid.Column="3" Text="{Binding Total}" Style="{StaticResource StatsValue}" />
+                                </Grid>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </Border>
+            </Grid>
 
             <Grid Grid.Column="2">
                 <Grid.RowDefinitions>

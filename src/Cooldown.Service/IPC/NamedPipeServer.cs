@@ -24,6 +24,7 @@ public sealed class NamedPipeServer : INamedPipeServer
     private readonly ILogger<NamedPipeServer> _logger;
     private readonly ILockStateManager _lockStateManager;
     private readonly EmergencyUnlock _emergencyUnlock;
+    private readonly StatsRecorder _stats;
     private readonly string _pipeName;
     private readonly JsonSerializerOptions _serializerOptions = new()
     {
@@ -32,11 +33,12 @@ public sealed class NamedPipeServer : INamedPipeServer
     private readonly ConcurrentDictionary<Guid, Client> _clients = new();
     private readonly DateTimeOffset _serviceStart = DateTimeOffset.UtcNow;
 
-    public NamedPipeServer(ILogger<NamedPipeServer> logger, ILockStateManager lockStateManager, EmergencyUnlock emergencyUnlock, IOptions<ServiceOptions> options)
+    public NamedPipeServer(ILogger<NamedPipeServer> logger, ILockStateManager lockStateManager, EmergencyUnlock emergencyUnlock, StatsRecorder stats, IOptions<ServiceOptions> options)
     {
         _logger = logger;
         _lockStateManager = lockStateManager;
         _emergencyUnlock = emergencyUnlock;
+        _stats = stats;
         _pipeName = options.Value.PipeName;
         _lockStateManager.LockChanged += (state, reason) => _ = BroadcastAsync("Lock.StateChanged", new LockStateChangedEventPayload
         {
@@ -243,6 +245,7 @@ public sealed class NamedPipeServer : INamedPipeServer
             "EmergencyUnlock.Request" => await HandleEmergencyRequestAsync(cancellationToken).ConfigureAwait(false),
             "EmergencyUnlock.Confirm" => await HandleEmergencyConfirmAsync(envelope.Payload, cancellationToken).ConfigureAwait(false),
             "EmergencyUnlock.Abort" => HandleEmergencyAbort(),
+            "Stats.Get" => new CommandResponse { Success = true, Result = await _stats.GetAsync(cancellationToken).ConfigureAwait(false) },
             _ => CommandResponse.FromError("NotImplemented", "Command not implemented in this phase.")
         };
     }

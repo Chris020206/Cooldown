@@ -10,6 +10,8 @@ public sealed record DesktopSettings
     public bool ShowNotifications { get; init; } = true;
 
     public int DefaultDurationMinutes { get; init; } = 30;
+
+    public bool HasSeenWelcome { get; init; }
 }
 
 public sealed class DesktopSettingsService

@@ -77,6 +77,7 @@ public sealed class MainWindowTests
         await app.UntilAsync(() => app.ViewModel.ActivityLog.Any(a => a.Message == "Lock canceled"));
         Assert.False(app.ViewModel.LockStatus.IsActive);
         Assert.Contains(app.ViewModel.ActivityLog, a => a.Message.StartsWith("Soft lock started"));
+        await app.UntilAsync(() => app.ViewModel.Stats.Rows[0] == new StatsRow("Locks", "1", "1", "1"));
     });
 
     [Fact]
@@ -94,6 +95,19 @@ public sealed class MainWindowTests
         Assert.True(closed);
         await Task.CompletedTask;
     });
+
+    [Fact]
+    public void Welcome_IsShownOnce() => Run(async app =>
+    {
+        await app.UntilAsync(() => app.WelcomeWindow != null);
+        app.Screenshot("13-welcome", app.WelcomeWindow);
+        app.WelcomeWindow!.Close();
+        app.Window.Close();
+        app.Window.ShowFromTray();
+        await Task.Delay(300);
+        Assert.Null(app.WelcomeWindow);
+        Assert.True(new DesktopSettingsService(app.Directory).Load().HasSeenWelcome);
+    }, withServer: true, isFirstStart: true);
 
     [Fact]
     public void Settings_AreRemembered() => Run(async app =>
@@ -219,7 +233,7 @@ public sealed class MainWindowTests
         Assert.Equal(store.DeviceId, new ProtectedAccountStore(folder).DeviceId);
     }
 
-    private static void Run(Func<TestApp, Task> test, bool withServer = false)
+    private static void Run(Func<TestApp, Task> test, bool withServer = false, bool isFirstStart = false)
     {
         Exception? failure = null;
         var thread = new Thread(() =>
@@ -230,7 +244,7 @@ public sealed class MainWindowTests
             {
                 try
                 {
-                    var app = new TestApp(withServer);
+                    var app = new TestApp(withServer, isFirstStart);
                     try
                     {
                         await app.StartAsync();
@@ -265,9 +279,10 @@ public sealed class MainWindowTests
     {
         private readonly IHost _service;
 
-        public TestApp(bool withServer)
+        public TestApp(bool withServer, bool isFirstStart)
         {
             Directory = System.IO.Directory.CreateTempSubdirectory("cooldown-ui-").FullName;
+            new DesktopSettingsService(Directory).Save(new DesktopSettings { HasSeenWelcome = !isFirstStart });
             var pipeName = "cooldown-ui-" + Guid.NewGuid().ToString("N");
             _service = Cooldown.Service.Program.CreateHostBuilder(Array.Empty<string>())
                 .ConfigureAppConfiguration(config => config.AddInMemoryCollection(new Dictionary<string, string?>
@@ -294,6 +309,8 @@ public sealed class MainWindowTests
         public Uri? OpenedUrl { get; private set; }
 
         public AccountWindow? AccountWindow => Window.OwnedWindows.OfType<AccountWindow>().SingleOrDefault();
+
+        public WelcomeWindow? WelcomeWindow => Window.OwnedWindows.OfType<WelcomeWindow>().SingleOrDefault();
 
         public PasswordBox PasswordBox => (PasswordBox)AccountWindow!.FindName("PasswordInput");
 

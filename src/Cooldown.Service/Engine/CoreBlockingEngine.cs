@@ -15,15 +15,17 @@ public sealed class CoreBlockingEngine : IBlockingEngine, IAsyncDisposable
 {
     private readonly ILockStateManager _lockStateManager;
     private readonly INamedPipeServer _pipeServer;
+    private readonly StatsRecorder _stats;
     private readonly ILogger<CoreBlockingEngine> _logger;
     private readonly BlockerEngine _engine;
     private readonly SemaphoreSlim _syncGate = new(1, 1);
     private LockState? _applied;
 
-    public CoreBlockingEngine(ILockStateManager lockStateManager, INamedPipeServer pipeServer, ILogger<CoreBlockingEngine> logger, ILogger<BlockerEngine> engineLogger)
+    public CoreBlockingEngine(ILockStateManager lockStateManager, INamedPipeServer pipeServer, StatsRecorder stats, ILogger<CoreBlockingEngine> logger, ILogger<BlockerEngine> engineLogger)
     {
         _lockStateManager = lockStateManager;
         _pipeServer = pipeServer;
+        _stats = stats;
         _logger = logger;
         _engine = new BlockerEngine(new BlockerConfig(), engineLogger);
         _engine.ProcessBlocked += OnProcessBlocked;
@@ -103,11 +105,23 @@ public sealed class CoreBlockingEngine : IBlockingEngine, IAsyncDisposable
             return;
         }
 
-        _ = _pipeServer.BroadcastAsync("Apps.BlockEvent", new
+        _ = ReportAsync(e);
+    }
+
+    private async Task ReportAsync(ProcessBlockedEventArgs e)
+    {
+        var terminated = e.Result.Status == ProcessTerminationStatus.Terminated;
+        if (terminated)
+        {
+            // Before the event, because the desktop app then asks for new statistics.
+            await _stats.AppClosedAsync().ConfigureAwait(false);
+        }
+
+        await _pipeServer.BroadcastAsync("Apps.BlockEvent", new
         {
             processName = e.ProcessName,
-            terminated = e.Result.Status == ProcessTerminationStatus.Terminated,
+            terminated,
             message = e.Result.Message
-        });
+        }).ConfigureAwait(false);
     }
 }

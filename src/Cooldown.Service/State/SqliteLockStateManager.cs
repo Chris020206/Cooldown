@@ -11,12 +11,14 @@ public sealed class SqliteLockStateManager : ILockStateManager
 {
     private readonly ILockStateRepository _repository;
     private readonly ILogger<SqliteLockStateManager> _logger;
+    private readonly StatsRecorder _stats;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private LockState? _current;
 
-    public SqliteLockStateManager(ILockStateRepository repository, ILogger<SqliteLockStateManager> logger)
+    public SqliteLockStateManager(ILockStateRepository repository, StatsRecorder stats, ILogger<SqliteLockStateManager> logger)
     {
         _repository = repository;
+        _stats = stats;
         _logger = logger;
     }
 
@@ -55,6 +57,7 @@ public sealed class SqliteLockStateManager : ILockStateManager
             }
 
             await StoreAsync(next, cancellationToken).ConfigureAwait(false);
+            await _stats.LockStartedAsync(next).ConfigureAwait(false);
             _logger.LogInformation("Started {Type} lock for {Duration} with {BlockedApps} blocked apps.", next.Type, next.Duration, next.BlockedApps.Count);
             return (next, "Created");
         }, cancellationToken).ConfigureAwait(false);
@@ -192,6 +195,7 @@ public sealed class SqliteLockStateManager : ILockStateManager
     {
         await _repository.ClearAsync(cancellationToken).ConfigureAwait(false);
         _current = null;
+        await _stats.LockEndedAsync().ConfigureAwait(false);
     }
 
     private static string[] Clean(IEnumerable<string>? apps) =>
