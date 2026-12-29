@@ -146,3 +146,30 @@ public sealed class AppBlockedEventPayload
     [JsonPropertyName("message")]
     public string Message { get; set; } = string.Empty;
 }
+
+public sealed class StatsResponse
+{
+    [JsonPropertyName("today")]
+    public StatsDto Today { get; set; } = new();
+
+    /// <summary>
+    /// Today and the six days before it.
+    /// </summary>
+    [JsonPropertyName("week")]
+    public StatsDto Week { get; set; } = new();
+
+    [JsonPropertyName("total")]
+    public StatsDto Total { get; set; } = new();
+}
+
+public sealed class StatsDto
+{
+    [JsonPropertyName("locks")]
+    public int Locks { get; set; }
+
+    [JsonPropertyName("lockedSeconds")]
+    public long LockedSeconds { get; set; }
+
+    [JsonPropertyName("appsClosed")]
+    public int AppsClosed { get; set; }
+}

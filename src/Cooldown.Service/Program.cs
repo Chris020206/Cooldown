@@ -52,6 +52,9 @@ public static class Program
 
                 services.AddSingleton<IRelapseEventRepository>(sp => new SqliteRelapseEventRepository(DatabasePath(sp)));
 
+                services.AddSingleton<IStatsRepository>(sp => new SqliteStatsRepository(DatabasePath(sp)));
+
+                services.AddSingleton<StatsRecorder>();
                 services.AddSingleton<EmergencyUnlock>();
                 services.AddSingleton<ILockStateManager, SqliteLockStateManager>();
                 services.AddSingleton<INamedPipeServer, NamedPipeServer>();

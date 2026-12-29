@@ -219,6 +219,46 @@ public sealed class ServiceTests : IAsyncLifetime
         Assert.Equal("NotRequested", (await client.Lock.ConfirmEmergencyUnlockAsync(reason)).Error?.Code);
     }
 
+    [Fact]
+    public async Task Stats_CountLocksTimeAndClosedApps_AndSurviveRestart()
+    {
+        var (app, start) = CreateFakeApp();
+        var client = await ConnectAsync();
+        Assert.Equal(0, (await client.Lock.GetStatsAsync()).Result!.Total.Locks);
+
+        await CreateLockAsync(client, "Soft", 3600, app);
+        start();
+        start();
+        await UntilAsync(async () => (await client.Lock.GetStatsAsync()).Result!.Total.AppsClosed == 1);
+        await CreateLockAsync(client, "Soft", 3600, app);
+        await Task.Delay(2100);
+        await client.CancelLockAsync(new LockCancelRequest());
+        await UntilAsync(() => _processes.All(p => p.HasExited));
+
+        await StopServiceAsync();
+        await StartServiceAsync();
+        CommandResponse<StatsResponse>? stats = null;
+        await UntilAsync(async () => (stats = await client.Lock.GetStatsAsync()).Success);
+        Assert.Equal(2, stats!.Result!.Total.Locks);
+        Assert.Equal(1, stats.Result.Total.AppsClosed);
+        // The canceled locks count only for the time they ran, not for the planned two hours.
+        Assert.InRange(stats.Result.Total.LockedSeconds, 2, 60);
+    }
+
+    [Fact]
+    public async Task Stats_SplitALockAtTheStartOfThePeriod()
+    {
+        // The service creates the database before it accepts clients.
+        await ConnectAsync();
+        var repository = new SqliteStatsRepository(DatabasePath);
+        var midnight = new DateTimeOffset(2026, 1, 2, 0, 0, 0, TimeSpan.Zero);
+        await repository.AddLockAsync(midnight.AddHours(-1), midnight.AddHours(2));
+        await repository.AddLockAsync(midnight.AddHours(3), midnight.AddHours(9));
+
+        Assert.Equal(new Stats(1, 3 * 3600, 0), await repository.GetAsync(midnight, midnight.AddHours(4)));
+        Assert.Equal(new Stats(2, 9 * 3600, 0), await repository.GetAsync(DateTimeOffset.UnixEpoch, midnight.AddDays(1)));
+    }
+
     private async Task StartServiceAsync()
     {
         _host = Program.CreateHostBuilder(Array.Empty<string>())

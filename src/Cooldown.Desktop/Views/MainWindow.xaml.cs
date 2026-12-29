@@ -8,6 +8,7 @@ public partial class MainWindow : Window
 {
     private readonly MainViewModel _viewModel;
     private AccountWindow? _accountWindow;
+    private WelcomeWindow? _welcomeWindow;
     private bool _exiting;
 
     public MainWindow(MainViewModel viewModel)
@@ -16,6 +17,21 @@ public partial class MainWindow : Window
         _viewModel = viewModel;
         DataContext = viewModel;
         viewModel.Account.ShowRequested += (_, _) => ShowAccount();
+        Activated += (_, _) => _ = viewModel.RefreshStatsAsync();
+        // After a start in the tray, the introduction waits until the window is opened.
+        IsVisibleChanged += (_, _) => Dispatcher.InvokeAsync(ShowWelcomeOnce);
+    }
+
+    private void ShowWelcomeOnce()
+    {
+        if (!IsVisible || _welcomeWindow != null || _viewModel.Settings.HasSeenWelcome)
+        {
+            return;
+        }
+
+        _welcomeWindow = new WelcomeWindow(_viewModel) { Owner = this };
+        _welcomeWindow.Closed += (_, _) => _viewModel.Settings.HasSeenWelcome = true;
+        _welcomeWindow.Show();
     }
 
     private void ShowAccount()

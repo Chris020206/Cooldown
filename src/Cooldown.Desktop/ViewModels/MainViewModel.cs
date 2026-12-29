@@ -33,6 +33,7 @@ public class MainViewModel : ObservableObject, IAsyncDisposable
     private string? _errorMessage;
     private bool _isServiceConnected;
     private DateTimeOffset _lastToast;
+    private DateTimeOffset _lastStats;
 
     public event EventHandler<ToastNotificationEventArgs>? ToastRequested;
 
@@ -61,6 +62,10 @@ public class MainViewModel : ObservableObject, IAsyncDisposable
         {
             UpdateRemainingTime();
             Emergency.Tick();
+            if (DateTimeOffset.Now - _lastStats > TimeSpan.FromMinutes(1))
+            {
+                _ = RefreshStatsAsync();
+            }
         };
 
         CreateLockCommand = new AsyncRelayCommand(_ => CreateLockAsync(), _ => IsServiceConnected);
@@ -94,6 +99,8 @@ public class MainViewModel : ObservableObject, IAsyncDisposable
     public EmergencyUnlockViewModel Emergency { get; }
 
     public AccountViewModel Account { get; }
+
+    public StatsViewModel Stats { get; } = new();
 
     /// <summary>
     /// True while the custom field decides the duration; the presets are then disabled.
@@ -192,6 +199,7 @@ public class MainViewModel : ObservableObject, IAsyncDisposable
             StatusMessage = "Ready";
             ErrorMessage = null;
             await RefreshLockStateAsync();
+            await RefreshStatsAsync();
             ServiceStatus = "Service connected";
         });
     }
@@ -334,6 +342,21 @@ public class MainViewModel : ObservableObject, IAsyncDisposable
         app.PropertyChanged -= OnBlockedAppPropertyChanged;
         BlockedApps.Remove(app);
         await SaveConfigurationAsync();
+    }
+
+    public async Task RefreshStatsAsync()
+    {
+        if (!IsServiceConnected)
+        {
+            return;
+        }
+
+        _lastStats = DateTimeOffset.Now;
+        var response = await _lockIpcClient.GetStatsAsync();
+        if (response.Success && response.Result != null)
+        {
+            Stats.Show(response.Result);
+        }
     }
 
     private async Task RefreshLockStateAsync()
@@ -484,6 +507,7 @@ public class MainViewModel : ObservableObject, IAsyncDisposable
                 ClearLockDisplay();
             }
 
+            _ = RefreshStatsAsync();
             if (message != null)
             {
                 StatusMessage = message;
@@ -522,6 +546,7 @@ public class MainViewModel : ObservableObject, IAsyncDisposable
         _ = _dispatcher.InvokeAsync(() =>
         {
             AddActivity(payload.ProcessName, payload.Message);
+            _ = RefreshStatsAsync();
 
             // One notification per burst: closing a launcher usually ends several processes at once.
             if (payload.Terminated &&

@@ -46,6 +46,12 @@ public sealed class SettingsViewModel : ObservableObject
         set => Save(_settings with { DefaultDurationMinutes = value }, nameof(DefaultDurationMinutes));
     }
 
+    public bool HasSeenWelcome
+    {
+        get => _settings.HasSeenWelcome;
+        set => Save(_settings with { HasSeenWelcome = value }, nameof(HasSeenWelcome));
+    }
+
     public string? Error
     {
         get => _error;

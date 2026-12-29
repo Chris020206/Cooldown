@@ -43,6 +43,11 @@ public sealed class LockIpcClient : ILockIpcClient
             "EmergencyUnlock.Confirm", new EmergencyUnlockConfirmRequest { Reason = reason }, cancellationToken);
     }
 
+    public Task<CommandResponse<StatsResponse>> GetStatsAsync(CancellationToken cancellationToken = default)
+    {
+        return _pipeClient.SendCommandAsync<object, StatsResponse>("Stats.Get", new { }, cancellationToken);
+    }
+
     public Task AbortEmergencyUnlockAsync(CancellationToken cancellationToken = default)
     {
         return _pipeClient.SendCommandAsync<object, object>("EmergencyUnlock.Abort", new { }, cancellationToken);

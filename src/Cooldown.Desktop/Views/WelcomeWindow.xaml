@@ -1,0 +1,44 @@
+<Window x:Class="Cooldown.Desktop.Views.WelcomeWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Welcome to Cooldown.gg"
+        Width="480"
+        SizeToContent="Height"
+        ResizeMode="NoResize"
+        ShowInTaskbar="False"
+        WindowStartupLocation="CenterOwner"
+        Background="#171a2a"
+        Foreground="White">
+    <Window.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="/Cooldown.Desktop;component/Themes/Theme.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+            <Style x:Key="Step" TargetType="TextBlock">
+                <Setter Property="FontWeight" Value="SemiBold" />
+                <Setter Property="Margin" Value="0,18,0,4" />
+            </Style>
+            <Style x:Key="Explanation" TargetType="TextBlock">
+                <Setter Property="Foreground" Value="{StaticResource MutedText}" />
+                <Setter Property="TextWrapping" Value="Wrap" />
+            </Style>
+        </ResourceDictionary>
+    </Window.Resources>
+    <StackPanel Margin="24">
+        <TextBlock Text="Welcome to Cooldown" FontSize="20" FontWeight="SemiBold" />
+
+        <TextBlock Text="1. Tick the apps to block" Style="{StaticResource Step}" />
+        <TextBlock Text="Untick anything you still need, such as Discord. You can add any other program by name." Style="{StaticResource Explanation}" />
+
+        <TextBlock Text="2. Choose how long, and how strict" Style="{StaticResource Step}" />
+        <TextBlock Text="You can cancel a soft lock at any time. A hard lock runs until the time is up. In an emergency you can end it after a short wait, by writing down why." Style="{StaticResource Explanation}" />
+
+        <TextBlock Text="3. Save your game, then start the lock" Style="{StaticResource Step}" />
+        <TextBlock Text="Blocked apps close at once, without asking you to save. The lock goes on if you close Cooldown or restart the computer." Style="{StaticResource Explanation}" />
+
+        <TextBlock Text="You sign in or create an account when you start your first lock." Style="{StaticResource Explanation}" Margin="0,18,0,0"
+                   Visibility="{Binding Account.IsAvailable, Converter={StaticResource VisibleWhenTrue}}" />
+
+        <Button Content="Get started" Click="OnGetStarted" IsDefault="True" IsCancel="True" Style="{StaticResource PrimaryButton}" Margin="0,24,0,0" Padding="14,10" />
+    </StackPanel>
+</Window>

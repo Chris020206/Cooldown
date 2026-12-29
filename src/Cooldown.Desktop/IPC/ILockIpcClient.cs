@@ -24,5 +24,7 @@ public interface ILockIpcClient
 
     Task<CommandResponse<EmergencyUnlockConfirmResponse>> ConfirmEmergencyUnlockAsync(string reason, CancellationToken cancellationToken = default);
 
+    Task<CommandResponse<StatsResponse>> GetStatsAsync(CancellationToken cancellationToken = default);
+
     Task AbortEmergencyUnlockAsync(CancellationToken cancellationToken = default);
 }
