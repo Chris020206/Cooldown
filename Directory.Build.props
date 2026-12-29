@@ -1,5 +1,6 @@
 <Project>
   <PropertyGroup>
     <RepoRoot Condition="'$(RepoRoot)' == ''">$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)'))</RepoRoot>
+    <Version>0.3.0</Version>
   </PropertyGroup>
 </Project>

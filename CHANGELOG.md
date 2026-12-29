@@ -7,6 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 ### Added
+- An installer with both the desktop app and the service. It upgrades in place and does not need .NET on the computer.
 - The Windows service now closes blocked apps itself, so a lock keeps working when the desktop app is closed.
 - System processes can never be terminated, even if they are added to the blocked list.
 - VALORANT and the League of Legends match process are blocked along with the Riot Client.
@@ -27,6 +28,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Signed-in users without administrator rights can connect to the service.
 
 ### Changed
+- Moved from .NET 8, which is no longer supported, to .NET 10.
 - **D2-07** — During a hard lock apps can be added but not removed until the lock ends.
 - The desktop app needs the service to create locks and no longer closes apps itself.
 

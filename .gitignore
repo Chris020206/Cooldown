@@ -14,3 +14,7 @@ obj/
 # Temporary files
 *.tmp
 *.log
+
+# Installer build
+installer/publish/
+installer/output/
