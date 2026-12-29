@@ -3,18 +3,12 @@ namespace Cooldown.Service.IPC;
 public interface INamedPipeServer
 {
     /// <summary>
-    /// Starts the named pipe listener if not already running. Safe to call multiple times.
+    /// Accepts and serves clients until canceled.
     /// </summary>
-    Task EnsureStartedAsync(CancellationToken cancellationToken);
+    Task RunAsync(CancellationToken cancellationToken);
 
     /// <summary>
-    /// Performs a unit of work for accepting/servicing a client connection. Should return regularly.
+    /// Sends an event to every connected client. Never throws; safe to call with no clients.
     /// </summary>
-    Task PollAsync(CancellationToken cancellationToken);
-
-    /// <summary>
-    /// Broadcasts the current lock state to the connected client (if any) as an Event message.
-    /// Safe to call even when no client is connected.
-    /// </summary>
-    Task BroadcastLockStateAsync(string reason, CancellationToken cancellationToken);
+    Task BroadcastAsync(string eventName, object payload);
 }

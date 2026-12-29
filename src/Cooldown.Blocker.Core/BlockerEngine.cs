@@ -15,6 +15,7 @@ public sealed class BlockerEngine : IAsyncDisposable
     private Task? _lockTask;
     private string? _appliedLockKey;
     private string? _lastLockSweepKey;
+    private readonly HashSet<int> _reportedFailures = new();
 
     public BlockerEngine(BlockerConfig config, ILogger<BlockerEngine>? logger = null)
     {
@@ -134,7 +135,7 @@ public sealed class BlockerEngine : IAsyncDisposable
             return;
         }
 
-        _logger.LogInformation(EventIds.ProcessDetected, "Detected blocked process {ProcessName} (PID {Pid})", e.ProcessName, e.ProcessId);
+        _logger.LogDebug(EventIds.ProcessDetected, "Detected blocked process {ProcessName} (PID {Pid})", e.ProcessName, e.ProcessId);
         HandleProcessTermination(e.ProcessId, e.ProcessName);
     }
 
@@ -165,7 +166,8 @@ public sealed class BlockerEngine : IAsyncDisposable
         }
 
         _logger.LogInformation(EventIds.LockStart, "Pre-existing scan. Selected={Selected} EffectiveApps={EffectiveApps} BlockedProcessesCount={BlockedCount} Processes={Processes}", FormatForLog(_config.SelectedAppKeys), FormatForLog(effective.AppKeys), targets.Count, FormatForLog(targets));
-        var summary = ProcessTerminator.TerminateRunningBlockedProcesses(targets, HandleProcessTermination, ProcessTerminationOptions.Default, _logger);
+        // One pass is enough: the monitor retries anything left every scan. Longer sweeps would keep closing apps after a cancel.
+        var summary = ProcessTerminator.TerminateRunningBlockedProcesses(targets, HandleProcessTermination, new ProcessTerminationOptions { Attempts = 1 }, _logger);
         _logger.LogInformation(EventIds.LockStart, "Pre-existing scan complete. {Summary}", summary.SummaryMessage);
         return summary;
     }
@@ -176,6 +178,20 @@ public sealed class BlockerEngine : IAsyncDisposable
         System.Diagnostics.Debug.WriteLine($"[Kill] Attempting to terminate {processName} (PID {processId}) group={groupId ?? "none"}");
 
         var result = ProcessKiller.TerminateProcess(processId, processName);
+
+        // Failed terminations are retried every scan; report each stubborn process only once.
+        lock (_reportedFailures)
+        {
+            if (result.Status != ProcessTerminationStatus.Failed)
+            {
+                _reportedFailures.Remove(processId);
+            }
+            else if (!_reportedFailures.Add(processId))
+            {
+                return result;
+            }
+        }
+
         System.Diagnostics.Debug.WriteLine($"[Kill] Result for {processName} (PID {processId}): {result.Status} - {result.Message}");
         ProcessBlocked?.Invoke(this, new ProcessBlockedEventArgs
         {

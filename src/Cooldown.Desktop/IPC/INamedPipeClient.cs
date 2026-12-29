@@ -6,20 +6,27 @@ namespace Cooldown.Desktop.IPC;
 
 public interface INamedPipeClient : IAsyncDisposable
 {
-    Task<bool> ConnectAsync(CancellationToken cancellationToken = default);
+    bool IsConnected { get; }
 
+    /// <summary>
+    /// Starts connecting in the background and keeps reconnecting until disposed. Returns immediately.
+    /// </summary>
+    void Start();
+
+    /// <summary>
+    /// Sends a command. Returns an "Unavailable" error instead of throwing or waiting when the service cannot be reached.
+    /// </summary>
     Task<CommandResponse<TResponse>> SendCommandAsync<TRequest, TResponse>(
         string command,
         TRequest requestPayload,
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Starts the background listener for responses and events.
+    /// Raised when the connection to the service is established (true) or lost (false).
     /// </summary>
-    Task StartListeningAsync(CancellationToken cancellationToken = default);
+    event Action<bool>? ConnectionChanged;
 
-    /// <summary>
-    /// Raised when the service pushes a Lock.StateChanged event.
-    /// </summary>
     event Action<LockStateChangedEventPayload>? LockStateChanged;
+
+    event Action<AppBlockedEventPayload>? AppBlocked;
 }

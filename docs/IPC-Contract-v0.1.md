@@ -93,6 +93,9 @@ Request/Response/Event correlation:
 }
 ```
 
+- Hard locks cannot be canceled: the response is an error with code `HardLockActive`.
+- `Lock.Create` during a hard lock returns the same error unless the new lock is also hard and ends no earlier. Apps that are already blocked stay blocked.
+
 ### 4.3 Lock.GetState
 - Command: `Lock.GetState`
 - Request payload:
@@ -137,7 +140,10 @@ Request/Response/Event correlation:
 }
 ```
 
-### 4.5 Apps.GetBlocked
+- Applies to the active lock. `updated` is false when no lock is active.
+- During a hard lock apps can only be added. The response contains the resulting list.
+
+### 4.5 Apps.GetBlocked (not implemented)
 - Command: `Apps.GetBlocked`
 - Request payload:
 ```json
@@ -194,15 +200,19 @@ Request/Response/Event correlation:
     "remainingSeconds": 900,
     "blockedApps": [ "steam.exe", "riotclientservices.exe" ]
   },
-  "reason": "Created"               // "Created" | "Canceled" | "Expired" (optional)
+  "reason": "Created"               // "Created" | "Updated" | "Canceled" | "Expired" | "Rehydrated" (optional)
 }
 ```
+
+### 5.2 Apps.BlockEvent
+- Sent when the service closes a blocked app, or fails to.
+- Payload: `{ "processName": "steam", "terminated": true, "message": "Terminated steam" }`
 
 Notes:
 - correlationId is not required for events.
 - Requests (client -> server) use command + correlationId; responses match the correlationId.
 - Events (server -> client) use messageType = "Event" and are matched by command/eventType.
-- Future event ideas (not required in Phase 2.2): Apps.BlockEvent, Service.Warning, Service.Error, Service.ShuttingDown.
+- Future event ideas (not required in Phase 2.2): Service.Warning, Service.Error, Service.ShuttingDown.
 
 ## 6. Error Handling & Error Codes
 - Responses keep the envelope; `payload` contains either the success body or an error object.
@@ -219,7 +229,7 @@ Notes:
 ```
 - Example codes:
   - `NoActiveLock`
-  - `LockAlreadyActive`
+  - `HardLockActive`
   - `InvalidArguments`
   - `InternalError`
   - `Unauthorized`
@@ -235,14 +245,15 @@ Notes:
 - `Service.Ping` can be used for capability checks; a future `Service.Negotiate` can be added if needed.
 
 ## 8. Security & Trust Model (Phase 2 scope)
-- Same-machine only; Desktop and Service run under the current user context.
-- Pipe ACLs should restrict access to the current user/session.
+- Same-machine only. The service runs as SYSTEM; the desktop app runs as the signed-in user.
+- Pipe ACLs give interactive users read/write and only SYSTEM, administrators and the service account full control.
+- The service never terminates processes on the protected list (`ProtectedProcesses`).
 - No extra auth token in Phase 2.
 - No PII; only lock/config state and app identifiers.
 - Future phases may add stronger auth or multi-device considerations.
 
 ## 9. Concurrency & Lifetime Rules
-- Single active desktop client per user session in Phase 2.
+- Up to 8 clients can be connected at the same time; events go to all of them.
 - Desktop opens the pipe once, reuses it, and reconnects with backoff if the service restarts.
 - Commands are request/response; processing may be async internally, but behavior is logically synchronous per message.
 - No long-lived streaming in Phase 2.

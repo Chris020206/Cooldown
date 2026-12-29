@@ -98,3 +98,33 @@ public sealed class LockStateChangedEventPayload
     [JsonPropertyName("reason")]
     public string? Reason { get; set; }
 }
+
+public sealed class UpdateBlockedAppsRequest
+{
+    [JsonPropertyName("blockedApps")]
+    public string[] BlockedApps { get; set; } = Array.Empty<string>();
+}
+
+public sealed class UpdateBlockedAppsResponse
+{
+    /// <summary>
+    /// False when no lock is active; the list is then sent with the next lock instead.
+    /// </summary>
+    [JsonPropertyName("updated")]
+    public bool Updated { get; set; }
+
+    [JsonPropertyName("blockedApps")]
+    public string[]? BlockedApps { get; set; }
+}
+
+public sealed class AppBlockedEventPayload
+{
+    [JsonPropertyName("processName")]
+    public string ProcessName { get; set; } = string.Empty;
+
+    [JsonPropertyName("terminated")]
+    public bool Terminated { get; set; }
+
+    [JsonPropertyName("message")]
+    public string Message { get; set; } = string.Empty;
+}

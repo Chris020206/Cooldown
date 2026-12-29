@@ -14,13 +14,11 @@ public class MainViewModel : ObservableObject, IAsyncDisposable
 {
     private const int ActivityLogLimit = 50;
     private readonly BlockerConfigService _configService;
-    private readonly BlockerEngineHost _engineHost;
     private readonly INamedPipeClient _ipcClient;
     private readonly ILockIpcClient _lockIpcClient;
     private readonly Dispatcher _dispatcher;
     private readonly DispatcherTimer _timer;
     private readonly SemaphoreSlim _saveLock = new(1, 1);
-    private readonly CancellationTokenSource _ipcListeningCts = new();
     private BlockerConfig? _config;
     private LockState? _activeLock;
     private int _selectedDuration;
@@ -30,14 +28,14 @@ public class MainViewModel : ObservableObject, IAsyncDisposable
     private string _statusMessage = "Loading...";
     private string _serviceStatus = "Service not checked.";
     private string? _errorMessage;
-    private bool _isEngineRunning;
+    private bool _isServiceConnected;
+    private DateTimeOffset _lastToast;
 
     public event EventHandler<ToastNotificationEventArgs>? ToastRequested;
 
-    public MainViewModel(BlockerConfigService configService, BlockerEngineHost engineHost, INamedPipeClient ipcClient, Dispatcher dispatcher)
+    public MainViewModel(BlockerConfigService configService, INamedPipeClient ipcClient, Dispatcher dispatcher)
     {
         _configService = configService;
-        _engineHost = engineHost;
         _ipcClient = ipcClient;
         _lockIpcClient = new LockIpcClient(_ipcClient);
         _dispatcher = dispatcher;
@@ -54,7 +52,7 @@ public class MainViewModel : ObservableObject, IAsyncDisposable
         };
         _timer.Tick += (_, _) => UpdateRemainingTime();
 
-        CreateLockCommand = new AsyncRelayCommand(_ => CreateLockAsync(), _ => IsEngineRunning);
+        CreateLockCommand = new AsyncRelayCommand(_ => CreateLockAsync(), _ => IsServiceConnected);
         CancelLockCommand = new AsyncRelayCommand(_ => CancelLockAsync(), _ => LockStatus.CanCancel);
         AddBlockedAppCommand = new AsyncRelayCommand(_ => AddBlockedAppAsync());
         RemoveBlockedAppCommand = new AsyncRelayCommand(app => RemoveBlockedAppAsync(app as BlockedAppViewModel));
@@ -128,14 +126,14 @@ public class MainViewModel : ObservableObject, IAsyncDisposable
         set => SetProperty(ref _errorMessage, value);
     }
 
-    public bool IsEngineRunning
+    public bool IsServiceConnected
     {
-        get => _isEngineRunning;
+        get => _isServiceConnected;
         private set
         {
-            if (_isEngineRunning != value)
+            if (_isServiceConnected != value)
             {
-                _isEngineRunning = value;
+                _isServiceConnected = value;
                 OnPropertyChanged();
                 CreateLockCommand.RaiseCanExecuteChanged();
             }
@@ -148,20 +146,33 @@ public class MainViewModel : ObservableObject, IAsyncDisposable
         _config = await _configService.LoadAsync();
         PopulateBlockedApps(_config);
 
-        _engineHost.LockStateChanged += OnLockStateChanged;
-        _engineHost.ProcessBlocked += OnProcessBlocked;
-        _engineHost.PreExistingProcessesTerminated += OnPreExistingProcessesTerminated;
-        _lockIpcClient.LockStateChanged += OnServiceLockStateChanged;
-        await _lockIpcClient.StartListeningAsync(_ipcListeningCts.Token);
+        _ipcClient.ConnectionChanged += OnConnectionChanged;
+        _ipcClient.LockStateChanged += OnServiceLockStateChanged;
+        _ipcClient.AppBlocked += OnAppBlocked;
+        StatusMessage = "Connecting to the Cooldown service";
+        ServiceStatus = "Service not connected.";
+        _ipcClient.Start();
+    }
 
-        await _engineHost.StartAsync(_config);
-        IsEngineRunning = true;
+    private void OnConnectionChanged(bool connected)
+    {
+        _ = _dispatcher.InvokeAsync(async () =>
+        {
+            IsServiceConnected = connected;
+            if (!connected)
+            {
+                // The lock, if any, is owned by the service and still applies; only this view is out of touch.
+                LockStatus.CanCancel = false;
+                StatusMessage = "Reconnecting to the Cooldown service";
+                ServiceStatus = "Service not connected.";
+                return;
+            }
 
-        await RefreshLockStateAsync();
-        StatusMessage = "Ready";
-
-        // Optionally attempt an initial ping to surface service availability.
-        await PingServiceAsync();
+            StatusMessage = "Ready";
+            ErrorMessage = null;
+            await RefreshLockStateAsync();
+            await PingServiceAsync();
+        });
     }
 
     private void PopulateBlockedApps(BlockerConfig config)
@@ -191,7 +202,7 @@ public class MainViewModel : ObservableObject, IAsyncDisposable
         {
             Type = SelectedLockType.ToString(),
             DurationSeconds = minutes * 60,
-            BlockedApps = BlockedApps.Where(a => a.Enabled).Select(a => a.Name).ToArray()
+            BlockedApps = GetEnabledApps()
         });
 
         if (response.Success && response.Result != null)
@@ -204,16 +215,9 @@ public class MainViewModel : ObservableObject, IAsyncDisposable
         else
         {
             var err = response.Error;
-            ErrorMessage = err != null ? $"Service error: {err.Code} - {err.Message}" : "Service unavailable (lock create failed).";
-            StatusMessage = "Failed to create lock via service.";
+            ErrorMessage = err?.Message ?? "The lock could not be created.";
+            StatusMessage = "Failed to create lock";
         }
-    }
-
-    private void CancelLock()
-    {
-        ErrorMessage = null;
-
-        _ = CancelLockAsync();
     }
 
     private async Task CancelLockAsync()
@@ -308,17 +312,42 @@ public class MainViewModel : ObservableObject, IAsyncDisposable
 
             await _configService.SaveAsync(_config);
 
-            if (IsEngineRunning)
-            {
-                _engineHost.UpdateConfiguration(_config);
-            }
-
             StatusMessage = "Changes saved";
+            if (IsServiceConnected && _activeLock != null)
+            {
+                await UpdateActiveLockAsync();
+            }
         }
         finally
         {
             _saveLock.Release();
         }
+    }
+
+    private async Task UpdateActiveLockAsync()
+    {
+        var enabled = GetEnabledApps();
+        var response = await _lockIpcClient.UpdateBlockedAppsAsync(new UpdateBlockedAppsRequest { BlockedApps = enabled });
+        if (!response.Success)
+        {
+            ErrorMessage = response.Error?.Message ?? "The active lock could not be updated.";
+        }
+        else if (response.Result?.BlockedApps?.Except(enabled, StringComparer.OrdinalIgnoreCase).Any() == true)
+        {
+            StatusMessage = "Saved. Removed apps stay blocked until the hard lock ends.";
+        }
+    }
+
+    /// <summary>
+    /// The selected apps plus the process names they resolve to, so custom definitions in the
+    /// user's configuration file are enforced by the service too.
+    /// </summary>
+    private string[] GetEnabledApps()
+    {
+        var names = BlockedApps.Where(a => a.Enabled).Select(a => a.Name);
+        return names.Concat(_config?.EffectiveProcessNames ?? Array.Empty<string>())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
     }
 
     private async Task PingServiceAsync()
@@ -370,9 +399,6 @@ public class MainViewModel : ObservableObject, IAsyncDisposable
         {
             _timer.Start();
         }
-
-        // Keep local enforcement in sync with the service lock so processes get terminated.
-        _engineHost.ApplyServiceLock(_activeLock.Type, response.StartedAtUtc, response.ExpiresAtUtc);
     }
 
     private void ApplyLockState(LockStateDto dto)
@@ -395,9 +421,6 @@ public class MainViewModel : ObservableObject, IAsyncDisposable
         {
             _timer.Start();
         }
-
-        // Service-driven lock state updates must also drive local enforcement.
-        _engineHost.ApplyServiceLock(_activeLock.Type, dto.StartedAtUtc, dto.ExpiresAtUtc);
     }
 
     private void ClearLockDisplay()
@@ -409,7 +432,6 @@ public class MainViewModel : ObservableObject, IAsyncDisposable
         LockStatus.EndsAt = "--";
         LockStatus.CanCancel = false;
         _timer.Stop();
-        _engineHost.ClearServiceLock();
     }
 
     private void OnBlockedAppPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
@@ -429,12 +451,6 @@ public class MainViewModel : ObservableObject, IAsyncDisposable
         BlockedApps.Insert(index, app);
     }
 
-    private void OnLockStateChanged(object? sender, LockStateChangedEventArgs e)
-    {
-        // Local lock manager tick emits this frequently; avoid IPC spam.
-        // UI stays in sync via service push + explicit refresh elsewhere.
-    }
-
     private void OnServiceLockStateChanged(LockStateChangedEventPayload payload)
     {
         _ = _dispatcher.InvokeAsync(() =>
@@ -442,7 +458,12 @@ public class MainViewModel : ObservableObject, IAsyncDisposable
             if (!payload.HasActiveLock || payload.Lock == null)
             {
                 ClearLockDisplay();
-                StatusMessage = payload.Reason == "Expired" ? "Lock expired" : "No active lock";
+                StatusMessage = payload.Reason switch
+                {
+                    "Expired" => "Lock expired",
+                    "Canceled" => "Lock canceled",
+                    _ => "No active lock"
+                };
                 return;
             }
 
@@ -451,6 +472,7 @@ public class MainViewModel : ObservableObject, IAsyncDisposable
             StatusMessage = reason switch
             {
                 "Created" => "Lock created",
+                "Updated" => StatusMessage,
                 "Canceled" => "Lock canceled",
                 "Expired" => "Lock expired",
                 _ => "Lock state updated"
@@ -477,20 +499,30 @@ public class MainViewModel : ObservableObject, IAsyncDisposable
         }
     }
 
-    private void OnProcessBlocked(object? sender, ProcessBlockedEventArgs e)
+    private void OnAppBlocked(AppBlockedEventPayload payload)
     {
-        _dispatcher.Invoke(() =>
+        _ = _dispatcher.InvokeAsync(() =>
         {
             ActivityLog.Insert(0, new ProcessEventViewModel
             {
                 Timestamp = DateTimeOffset.Now,
-                ProcessName = e.ProcessName,
-                Message = e.Result.Message
+                ProcessName = payload.ProcessName,
+                Message = payload.Message
             });
 
             while (ActivityLog.Count > ActivityLogLimit)
             {
                 ActivityLog.RemoveAt(ActivityLog.Count - 1);
+            }
+
+            // One notification per burst: closing a launcher usually ends several processes at once.
+            if (payload.Terminated && _config?.EnableToastNotifications == true &&
+                DateTimeOffset.Now - _lastToast > TimeSpan.FromSeconds(10))
+            {
+                _lastToast = DateTimeOffset.Now;
+                ToastRequested?.Invoke(this, new ToastNotificationEventArgs(
+                    "Cooldown.gg",
+                    $"{payload.ProcessName} was closed because a lock is active."));
             }
         });
     }
@@ -498,48 +530,15 @@ public class MainViewModel : ObservableObject, IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         _timer.Stop();
-        _engineHost.LockStateChanged -= OnLockStateChanged;
-        _engineHost.ProcessBlocked -= OnProcessBlocked;
-        _engineHost.PreExistingProcessesTerminated -= OnPreExistingProcessesTerminated;
-        _lockIpcClient.LockStateChanged -= OnServiceLockStateChanged;
-        _ipcListeningCts.Cancel();
-        _ipcListeningCts.Dispose();
+        _ipcClient.ConnectionChanged -= OnConnectionChanged;
+        _ipcClient.LockStateChanged -= OnServiceLockStateChanged;
+        _ipcClient.AppBlocked -= OnAppBlocked;
         foreach (var app in BlockedApps)
         {
             app.PropertyChanged -= OnBlockedAppPropertyChanged;
         }
 
-        await _engineHost.DisposeAsync();
-        _saveLock.Dispose();
         await _ipcClient.DisposeAsync();
-    }
-
-    private void OnPreExistingProcessesTerminated(object? sender, PreExistingProcessesTerminatedEventArgs e)
-    {
-        _dispatcher.Invoke(() =>
-        {
-            var message = e.SummaryMessage;
-
-            ActivityLog.Insert(0, new ProcessEventViewModel
-            {
-                Timestamp = DateTimeOffset.Now,
-                ProcessName = "Lock Enforcement",
-                Message = message
-            });
-
-            while (ActivityLog.Count > ActivityLogLimit)
-            {
-                ActivityLog.RemoveAt(ActivityLog.Count - 1);
-            }
-
-            StatusMessage = message;
-
-            if (e.LockType == LockType.Soft && e.TerminatedCount > 0)
-            {
-                ToastRequested?.Invoke(this, new ToastNotificationEventArgs(
-                    "Cooldown.gg",
-                    "Blocked apps were closed to enforce the lock."));
-            }
-        });
+        _saveLock.Dispose();
     }
 }

@@ -10,9 +10,15 @@ public static class ProcessKiller
         try
         {
             using var process = Process.GetProcessById(pid);
+            if (ProtectedProcesses.Contains(process.ProcessName))
+            {
+                return ProcessTerminationResult.Failed(processName, "protected system process");
+            }
+
             process.Kill(entireProcessTree: true);
-            process.WaitForExit(5000);
-            return ProcessTerminationResult.Terminated(processName);
+            return process.WaitForExit(5000)
+                ? ProcessTerminationResult.Terminated(processName)
+                : ProcessTerminationResult.Failed(processName, "still running after 5 seconds");
         }
         catch (ArgumentException)
         {

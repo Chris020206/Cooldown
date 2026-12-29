@@ -12,13 +12,19 @@ public static class DefaultAppRegistry
         {
             Key = "League of Legends",
             DisplayName = "League of Legends",
-            ProcessNames = new List<string> { "LeagueClientUx", "LeagueClientUxRender" }
+            ProcessNames = new List<string> { "League of Legends", "LeagueClient", "LeagueClientUx", "LeagueClientUxRender" }
         },
         new()
         {
             Key = "League",
             DisplayName = "League (alias)",
             ProcessNames = new List<string>()
+        },
+        new()
+        {
+            Key = "VALORANT",
+            DisplayName = "VALORANT",
+            ProcessNames = new List<string> { "VALORANT", "VALORANT-Win64-Shipping" }
         },
         new()
         {
@@ -45,6 +51,12 @@ public static class DefaultAppRegistry
         new()
         {
             SourceKey = "League of Legends",
+            TargetKey = "RiotClientServices",
+            Type = AppDependencyType.Requires
+        },
+        new()
+        {
+            SourceKey = "VALORANT",
             TargetKey = "RiotClientServices",
             Type = AppDependencyType.Requires
         },

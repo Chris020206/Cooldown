@@ -201,6 +201,13 @@ public class BlockerConfig
                     continue;
                 }
 
+                // Saved configs contain a copy of the built-in list from when they were created. Merge, so
+                // process names added to the built-in list later also reach existing users.
+                if (definitions.TryGetValue(copy.Key, out var existing))
+                {
+                    copy.ProcessNames = existing.ProcessNames.Union(copy.ProcessNames, StringComparer.OrdinalIgnoreCase).ToList();
+                }
+
                 definitions[copy.Key] = copy;
             }
         }

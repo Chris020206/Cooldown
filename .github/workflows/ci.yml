@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Build desktop app
+        run: dotnet build src/Cooldown.Desktop -c Release
+      - name: Build console app
+        run: dotnet build BlockerPoC -c Release
+      - name: Test blocking rules
+        run: dotnet test src/Cooldown.Blocker.Core.Tests
+      - name: Test service
+        run: dotnet test src/Cooldown.Service.Tests
+      - name: Test the installed Windows service
+        shell: pwsh
+        run: .github/scripts/test-installed-service.ps1
