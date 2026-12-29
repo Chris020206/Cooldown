@@ -1,9 +1,11 @@
 using System.IO;
 using System.Runtime.ExceptionServices;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using Cooldown.Account;
 using Cooldown.Blocker.Core;
 using Cooldown.Desktop.IPC;
 using Cooldown.Desktop.Services;
@@ -121,7 +123,102 @@ public sealed class MainWindowTests
         dialog.Close();
     });
 
-    private static void Run(Func<TestApp, Task> test)
+    [Fact]
+    public void Account_FromSignUpToSubscription() => Run(async app =>
+    {
+        var account = app.ViewModel.Account;
+        app.ViewModel.CreateLockCommand.Execute(null);
+        await app.UntilAsync(() => app.AccountWindow != null);
+        Assert.False(app.ViewModel.LockStatus.IsActive);
+        Assert.Contains("Sign in", app.ViewModel.ErrorMessage);
+        app.Screenshot("5-account-needed");
+        app.Screenshot("6-sign-in", app.AccountWindow);
+
+        account.GoToCommand.Execute("Register");
+        account.Email = "player@example.com";
+        app.PasswordBox.Password = "short";
+        account.ContinueCommand.Execute(null);
+        Assert.Contains("at least 10", account.Error);
+        app.PasswordBox.Password = "correct horse battery";
+        app.Screenshot("7-register", app.AccountWindow);
+        account.ContinueCommand.Execute(null);
+        await app.UntilAsync(() => account.Step == AccountStep.Verify);
+
+        account.Code = "00000000";
+        account.ContinueCommand.Execute(null);
+        await app.UntilAsync(() => account.Error != null);
+        app.Screenshot("8-verify", app.AccountWindow);
+        account.Code = FakeServer.Code;
+        account.ContinueCommand.Execute(null);
+        await app.UntilAsync(() => account.Step == AccountStep.SignedIn && !account.IsBusy);
+        Assert.Equal(string.Empty, app.PasswordBox.Password);
+        Assert.Equal("Free trial", account.Summary);
+        app.Screenshot("9-trial", app.AccountWindow);
+
+        app.ViewModel.CreateLockCommand.Execute(null);
+        await app.UntilAsync(() => app.ViewModel.LockStatus.IsActive);
+
+        // The trial ends: the lock goes on, but a new one needs a subscription.
+        app.Server.Status = "none";
+        account.Start();
+        await app.UntilAsync(() => !account.CanStartLocks);
+        Assert.Equal("Subscribe", account.Summary);
+        Assert.True(app.ViewModel.LockStatus.IsActive);
+        app.ViewModel.CreateLockCommand.Execute(null);
+        await app.UntilAsync(() => app.ViewModel.ErrorMessage != null);
+        app.Screenshot("10-ended", app.AccountWindow);
+
+        account.SubscribeCommand.Execute(null);
+        await app.UntilAsync(() => app.OpenedUrl != null);
+        Assert.Equal("checkout.stripe.com", app.OpenedUrl!.Host);
+        app.Server.Status = "active";
+        await app.UntilAsync(() => account.HasSubscription && account.Info?.StartsWith("Thank you") == true);
+        app.Screenshot("11-subscribed", app.AccountWindow);
+
+        account.SignOutCommand.Execute(null);
+        await app.UntilAsync(() => account.Step == AccountStep.SignIn && !account.IsBusy);
+        Assert.False(account.CanStartLocks);
+    }, withServer: true);
+
+    [Fact]
+    public void Account_DeviceLimit_AsksWhichComputerToSignOut() => Run(async app =>
+    {
+        var account = app.ViewModel.Account;
+        account.Show();
+        app.Server.IsFull = true;
+        account.Email = "player@example.com";
+        app.PasswordBox.Password = "correct horse battery";
+        account.ContinueCommand.Execute(null);
+        await app.UntilAsync(() => account.Step == AccountStep.ChooseDevice && !account.IsBusy);
+        app.Screenshot("12-devices", app.AccountWindow);
+        account.ReplaceDeviceCommand.Execute(account.Devices[0]);
+        await app.UntilAsync(() => account.Step == AccountStep.SignedIn);
+        Assert.True(account.CanStartLocks);
+    }, withServer: true);
+
+    [Fact]
+    public void AccountStore_EncryptsTheSignIn_AndKeepsTheDeviceId()
+    {
+        var folder = Directory.CreateTempSubdirectory("cooldown-account-").FullName;
+        var store = new ProtectedAccountStore(folder);
+        Assert.Null(store.Load());
+        var session = new AccountSession("player@example.com", "secret-refresh-token", "permission");
+        store.Save(session);
+        store.Save(session);
+
+        var reopened = new ProtectedAccountStore(folder);
+        Assert.Equal(session, reopened.Load());
+        Assert.Equal(store.DeviceId, reopened.DeviceId);
+        Assert.DoesNotContain(Directory.GetFiles(folder), f => File.ReadAllText(f).Contains("secret-refresh-token"));
+
+        reopened.Save(null);
+        Assert.Null(store.Load());
+        File.WriteAllText(Path.Combine(folder, "account.dat"), "damaged");
+        Assert.Null(store.Load());
+        Assert.Equal(store.DeviceId, new ProtectedAccountStore(folder).DeviceId);
+    }
+
+    private static void Run(Func<TestApp, Task> test, bool withServer = false)
     {
         Exception? failure = null;
         var thread = new Thread(() =>
@@ -132,7 +229,7 @@ public sealed class MainWindowTests
             {
                 try
                 {
-                    var app = new TestApp();
+                    var app = new TestApp(withServer);
                     try
                     {
                         await app.StartAsync();
@@ -167,7 +264,7 @@ public sealed class MainWindowTests
     {
         private readonly IHost _service;
 
-        public TestApp()
+        public TestApp(bool withServer)
         {
             Directory = System.IO.Directory.CreateTempSubdirectory("cooldown-ui-").FullName;
             var pipeName = "cooldown-ui-" + Guid.NewGuid().ToString("N");
@@ -182,6 +279,7 @@ public sealed class MainWindowTests
             ViewModel = new MainViewModel(
                 new BlockerConfigService(Directory),
                 new SettingsViewModel(new DesktopSettingsService(Directory), AutoStart),
+                new AccountViewModel(withServer ? Server.CreateClient(new ProtectedAccountStore(Directory)) : null, url => OpenedUrl = url),
                 Confirmation,
                 new NamedPipeClient(pipeName),
                 Dispatcher.CurrentDispatcher);
@@ -189,6 +287,14 @@ public sealed class MainWindowTests
         }
 
         public string Directory { get; }
+
+        public FakeServer Server { get; } = new();
+
+        public Uri? OpenedUrl { get; private set; }
+
+        public AccountWindow? AccountWindow => Window.OwnedWindows.OfType<AccountWindow>().SingleOrDefault();
+
+        public PasswordBox PasswordBox => (PasswordBox)AccountWindow!.FindName("PasswordInput");
 
         public FakeAutoStart AutoStart { get; } = new();
 

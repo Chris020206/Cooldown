@@ -14,6 +14,15 @@
   </PropertyGroup>
   <ItemGroup>
     <Resource Include="Assets\cooldown.ico" />
+    <ProjectReference Include="..\Cooldown.Account\Cooldown.Account.csproj" />
     <ProjectReference Include="..\Cooldown.Blocker.Core\Cooldown.Blocker.Core.csproj" />
+  </ItemGroup>
+  <!-- Set these environment variables when building for release. Without them the app has no accounts. -->
+  <Target Name="CheckAccountServer" BeforeTargets="BeforeBuild" Condition="'$(COOLDOWN_API_URL)' != '' And '$(COOLDOWN_API_PUBLIC_KEY)' == ''">
+    <Error Text="Set COOLDOWN_API_PUBLIC_KEY too." />
+  </Target>
+  <ItemGroup Condition="'$(COOLDOWN_API_URL)' != ''">
+    <AssemblyMetadata Include="ApiUrl" Value="$(COOLDOWN_API_URL)" />
+    <AssemblyMetadata Include="ApiPublicKey" Value="$(COOLDOWN_API_PUBLIC_KEY)" />
   </ItemGroup>
 </Project>

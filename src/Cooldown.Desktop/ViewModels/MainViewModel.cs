@@ -36,11 +36,12 @@ public class MainViewModel : ObservableObject, IAsyncDisposable
 
     public event EventHandler<ToastNotificationEventArgs>? ToastRequested;
 
-    public MainViewModel(BlockerConfigService configService, SettingsViewModel settings, IConfirmationService confirmation, INamedPipeClient ipcClient, Dispatcher dispatcher)
+    public MainViewModel(BlockerConfigService configService, SettingsViewModel settings, AccountViewModel account, IConfirmationService confirmation, INamedPipeClient ipcClient, Dispatcher dispatcher)
     {
         _configService = configService;
         _confirmation = confirmation;
         Settings = settings;
+        Account = account;
         _ipcClient = ipcClient;
         _lockIpcClient = new LockIpcClient(_ipcClient);
         _dispatcher = dispatcher;
@@ -91,6 +92,8 @@ public class MainViewModel : ObservableObject, IAsyncDisposable
     public SettingsViewModel Settings { get; }
 
     public EmergencyUnlockViewModel Emergency { get; }
+
+    public AccountViewModel Account { get; }
 
     /// <summary>
     /// True while the custom field decides the duration; the presets are then disabled.
@@ -169,6 +172,7 @@ public class MainViewModel : ObservableObject, IAsyncDisposable
         StatusMessage = "Connecting to the Cooldown service";
         ServiceStatus = "Service not connected";
         _ipcClient.Start();
+        Account.Start();
     }
 
     private void OnConnectionChanged(bool connected)
@@ -206,6 +210,15 @@ public class MainViewModel : ObservableObject, IAsyncDisposable
     private async Task CreateLockAsync()
     {
         ErrorMessage = null;
+
+        if (!Account.CanStartLocks)
+        {
+            ErrorMessage = Account.IsSignedIn
+                ? "Your trial or subscription has ended, or Cooldown has been offline for too long."
+                : "Sign in or create an account to start a lock.";
+            Account.Show();
+            return;
+        }
 
         var minutes = UseCustomDuration ? CustomDurationMinutes : SelectedDuration;
         if (minutes is < 1 or > MaxDurationMinutes)
@@ -569,6 +582,7 @@ public class MainViewModel : ObservableObject, IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         _timer.Stop();
+        Account.Dispose();
         _ipcClient.ConnectionChanged -= OnConnectionChanged;
         _ipcClient.LockStateChanged -= OnServiceLockStateChanged;
         _ipcClient.AppBlocked -= OnAppBlocked;
