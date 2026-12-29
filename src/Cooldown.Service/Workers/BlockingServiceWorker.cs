@@ -1,3 +1,4 @@
+using Cooldown.Persistence;
 using Cooldown.Service.Engine;
 using Cooldown.Service.IPC;
 using Cooldown.Service.Options;
@@ -11,6 +12,7 @@ namespace Cooldown.Service.Workers;
 public sealed class BlockingServiceWorker : BackgroundService
 {
     private readonly ILogger<BlockingServiceWorker> _logger;
+    private readonly SqliteDatabaseInitializer _databaseInitializer;
     private readonly ILockStateManager _lockStateManager;
     private readonly IBlockingEngine _blockingEngine;
     private readonly INamedPipeServer _namedPipeServer;
@@ -18,70 +20,49 @@ public sealed class BlockingServiceWorker : BackgroundService
 
     public BlockingServiceWorker(
         ILogger<BlockingServiceWorker> logger,
+        SqliteDatabaseInitializer databaseInitializer,
         ILockStateManager lockStateManager,
         IBlockingEngine blockingEngine,
         INamedPipeServer namedPipeServer,
         IOptions<ServiceOptions> options)
     {
         _logger = logger;
+        _databaseInitializer = databaseInitializer;
         _lockStateManager = lockStateManager;
         _blockingEngine = blockingEngine;
         _namedPipeServer = namedPipeServer;
-
         _options = options.Value;
-    }
-
-    public override Task StartAsync(CancellationToken cancellationToken)
-    {
-        _logger.LogInformation("BlockingServiceWorker starting...");
-        return base.StartAsync(cancellationToken);
-    }
-
-    public override Task StopAsync(CancellationToken cancellationToken)
-    {
-        _logger.LogInformation("BlockingServiceWorker stopping...");
-        return base.StopAsync(cancellationToken);
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        var heartbeatInterval = TimeSpan.FromSeconds(Math.Max(1, _options.HeartbeatIntervalSeconds));
-        _logger.LogInformation("BlockingServiceWorker started (heartbeat = {HeartbeatSeconds}s).", heartbeatInterval.TotalSeconds);
+        // Same startup path for the console and the Windows service: a saved lock is enforced before clients connect.
+        await _databaseInitializer.InitDatabaseAsync(stoppingToken).ConfigureAwait(false);
+        await _blockingEngine.StartAsync().ConfigureAwait(false);
+        await _lockStateManager.RestoreAsync(stoppingToken).ConfigureAwait(false);
 
-        // TODO: listen for IPC commands from desktop app via named pipes once implemented.
-        // Future: respond to IPC to start/cancel locks via ILockStateManager.
-        await _namedPipeServer.EnsureStartedAsync(stoppingToken).ConfigureAwait(false);
-
-        while (!stoppingToken.IsCancellationRequested)
+        var pipeTask = _namedPipeServer.RunAsync(stoppingToken);
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(Math.Max(1, _options.HeartbeatIntervalSeconds)));
+        try
         {
-            try
+            do
             {
-                await _blockingEngine.PulseAsync(stoppingToken).ConfigureAwait(false);
-                await _namedPipeServer.PollAsync(stoppingToken).ConfigureAwait(false);
-
-                var lockState = await _lockStateManager.GetCurrentLockAsync(stoppingToken).ConfigureAwait(false);
-                var isActive = lockState?.IsActive(DateTimeOffset.UtcNow) ?? false;
-                _logger.LogDebug("Heartbeat tick at {Timestamp}. Lock active: {LockActive}, Type: {LockType}.", DateTimeOffset.Now, isActive, lockState?.Type);
+                try
+                {
+                    await _blockingEngine.PulseAsync(stoppingToken).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
+                {
+                    _logger.LogError(ex, "Unexpected error in the service loop.");
+                }
             }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-            {
-                // Expected during shutdown; swallow to exit gracefully.
-                break;
-            }
-            catch (Exception ex)
-            {
-                // Keep the service alive; log and continue.
-                _logger.LogError(ex, "Unexpected error in BlockingServiceWorker loop.");
-            }
-
-            try
-            {
-                await Task.Delay(heartbeatInterval, stoppingToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-            {
-                break;
-            }
+            while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false));
         }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            // Service is stopping.
+        }
+
+        await pipeTask.ConfigureAwait(false);
     }
 }

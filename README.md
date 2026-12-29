@@ -45,6 +45,22 @@ README.md                     -- Project overview and usage instructions
 
 The MVVM layer keeps UI state responsive and automatically persists configuration changes. Any updates to the blocked app list are immediately applied to the running engine.
 
+The desktop app needs the Cooldown service, which owns the lock and closes blocked apps. For development, start it in a terminal running as administrator:
+
+```bash
+dotnet run --project src/Cooldown.Service -- --console
+```
+
+To install it as a Windows service, publish it and register it from an administrator terminal:
+
+```bash
+dotnet publish src/Cooldown.Service -c Release -o C:\CooldownService
+sc.exe create CooldownService binPath= "C:\CooldownService\Cooldown.Service.exe" start= auto
+sc.exe start CooldownService
+```
+
+Remove it with `sc.exe stop CooldownService` and `sc.exe delete CooldownService`.
+
 ## Running the console proof of concept
 
 ```bash

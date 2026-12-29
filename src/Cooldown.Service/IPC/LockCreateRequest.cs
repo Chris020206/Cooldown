@@ -14,3 +14,9 @@ public sealed class LockCreateRequest
     [JsonPropertyName("blockedApps")]
     public string[]? BlockedApps { get; set; }
 }
+
+public sealed class UpdateBlockedAppsRequest
+{
+    [JsonPropertyName("blockedApps")]
+    public string[]? BlockedApps { get; set; }
+}

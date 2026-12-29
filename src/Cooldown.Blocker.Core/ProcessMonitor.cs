@@ -6,8 +6,6 @@ namespace Cooldown.Blocker.Core;
 public sealed class ProcessMonitor
 {
     private readonly object _namesLock = new();
-    private readonly HashSet<int> _seenProcessIds = new();
-    private readonly object _seenLock = new();
     private HashSet<string> _blockedNames;
     private int _checkIntervalMs;
     private readonly Microsoft.Extensions.Logging.ILogger _logger;
@@ -57,8 +55,6 @@ public sealed class ProcessMonitor
     private void ScanProcesses()
     {
         var processes = Process.GetProcesses();
-        var currentPids = new HashSet<int>();
-
         HashSet<string> blockedSnapshot;
         lock (_namesLock)
         {
@@ -69,30 +65,14 @@ public sealed class ProcessMonitor
         {
             try
             {
-                currentPids.Add(proc.Id);
-
+                // Reported on every scan while the process runs, so a failed termination is retried.
                 var name = proc.ProcessName;
-                var shouldNotify = false;
-
-                if (blockedSnapshot.Contains(name))
+                if (blockedSnapshot.Contains(name) && !ProtectedProcesses.Contains(name))
                 {
-                    lock (_seenLock)
-                    {
-                        if (!_seenProcessIds.Contains(proc.Id))
-                        {
-                            _seenProcessIds.Add(proc.Id);
-                            shouldNotify = true;
-                        }
-                    }
-                }
-
-                if (shouldNotify)
-                {
-                    _logger.LogInformation(EventIds.ProcessDetected, "Detected blocked process {ProcessName} (PID {Pid})", proc.ProcessName, proc.Id);
                     ProcessDetected?.Invoke(this, new ProcessDetectedEventArgs
                     {
                         ProcessId = proc.Id,
-                        ProcessName = proc.ProcessName
+                        ProcessName = name
                     });
                 }
             }
@@ -104,11 +84,6 @@ public sealed class ProcessMonitor
             {
                 proc.Dispose();
             }
-        }
-
-        lock (_seenLock)
-        {
-            _seenProcessIds.RemoveWhere(pid => !currentPids.Contains(pid));
         }
     }
 

@@ -8,350 +8,237 @@ using System.Text.Json;
 namespace Cooldown.Desktop.IPC;
 
 /// <summary>
-/// Named pipe client for IPC per docs/IPC-Contract-v0.1.md.
-/// - Transport: Windows named pipe (duplex), newline-delimited JSON envelopes.
-/// - Single persistent connection per instance, with background listener for responses and events.
+/// Named pipe client per docs/IPC-Contract-v0.1.md. One background loop owns the connection:
+/// it connects, reads responses and events, and reconnects when the service restarts.
 /// </summary>
 public sealed class NamedPipeClient : INamedPipeClient
 {
-    private const string PipeName = "Cooldown.Service.IPC";
+    public const string DefaultPipeName = "Cooldown.Service.IPC";
+
+    private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan ReconnectDelay = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan ResponseTimeout = TimeSpan.FromSeconds(10);
 
     private readonly JsonSerializerOptions _serializerOptions = new()
     {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        WriteIndented = false
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
     };
 
-    private readonly SemaphoreSlim _sendLock = new(1, 1);
-    private readonly ConcurrentDictionary<string, TaskCompletionSource<MessageEnvelope>> _pendingResponses = new();
+    private readonly string _pipeName;
+    private readonly SemaphoreSlim _writeLock = new(1, 1);
+    private readonly ConcurrentDictionary<string, TaskCompletionSource<MessageEnvelope>> _pending = new();
+    private readonly CancellationTokenSource _disposed = new();
+    private volatile NamedPipeClientStream? _stream;
+    private Task? _loop;
 
-    private NamedPipeClientStream? _stream;
-    private StreamReader? _reader;
-    private StreamWriter? _writer;
-    private CancellationTokenSource? _listenCts;
-    private Task? _listenTask;
+    public NamedPipeClient(string pipeName = DefaultPipeName)
+    {
+        _pipeName = pipeName;
+    }
+
+    public event Action<bool>? ConnectionChanged;
 
     public event Action<LockStateChangedEventPayload>? LockStateChanged;
 
-    public async Task<bool> ConnectAsync(CancellationToken cancellationToken = default)
-    {
-        if (_stream is { IsConnected: true })
-        {
-            return true;
-        }
+    public event Action<AppBlockedEventPayload>? AppBlocked;
 
-        CleanupStreams();
+    public bool IsConnected => _stream != null;
 
-        _stream = new NamedPipeClientStream(
-            serverName: ".",
-            pipeName: PipeName,
-            direction: PipeDirection.InOut,
-            options: PipeOptions.Asynchronous);
-
-        try
-        {
-            await _stream.ConnectAsync(cancellationToken).ConfigureAwait(false);
-            _reader = new StreamReader(_stream, new UTF8Encoding(false), detectEncodingFromByteOrderMarks: false, bufferSize: 4096, leaveOpen: true);
-            _writer = new StreamWriter(_stream, new UTF8Encoding(false)) { AutoFlush = true };
-            EnsureListenLoop(cancellationToken);
-            return true;
-        }
-        catch (OperationCanceledException)
-        {
-            CleanupStreams();
-            Debug.WriteLine("NamedPipeClient: connect canceled.");
-            return false;
-        }
-        catch (Exception ex) when (ex is IOException or TimeoutException)
-        {
-            CleanupStreams();
-            Debug.WriteLine($"NamedPipeClient: connect failed ({ex.Message}).");
-            return false;
-        }
-    }
-
-    public async Task StartListeningAsync(CancellationToken cancellationToken = default)
-    {
-        var connected = await ConnectAsync(cancellationToken).ConfigureAwait(false);
-        if (connected)
-        {
-            EnsureListenLoop(cancellationToken);
-        }
-    }
+    public void Start() => _loop ??= Task.Run(() => RunAsync(_disposed.Token));
 
     public async Task<CommandResponse<TResponse>> SendCommandAsync<TRequest, TResponse>(
         string command,
         TRequest requestPayload,
         CancellationToken cancellationToken = default)
     {
-        await _sendLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        var stream = _stream;
+        if (stream == null)
+        {
+            return Unavailable<TResponse>("The Cooldown service is not running.");
+        }
+
+        var correlationId = Guid.NewGuid().ToString("N");
+        var pending = new TaskCompletionSource<MessageEnvelope>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _pending[correlationId] = pending;
         try
         {
-            var connected = await ConnectAsync(cancellationToken).ConfigureAwait(false);
-            if (!connected || _writer == null)
-            {
-                return BuildUnavailableResponse<TResponse>("Service not reachable (pipe not connected).");
-            }
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(ResponseTimeout);
 
-            EnsureListenLoop();
-
-            var correlationId = Guid.NewGuid().ToString("N");
-            var pending = new TaskCompletionSource<MessageEnvelope>(TaskCreationOptions.RunContinuationsAsynchronously);
-            if (!_pendingResponses.TryAdd(correlationId, pending))
-            {
-                return BuildUnavailableResponse<TResponse>("Failed to register pending response handler.");
-            }
-
-            var envelope = new MessageEnvelope
+            var line = JsonSerializer.Serialize(new MessageEnvelope
             {
                 ProtocolVersion = 1,
                 MessageType = "Command",
                 Command = command,
                 CorrelationId = correlationId,
                 TimestampUtc = DateTimeOffset.UtcNow,
-                Payload = BuildPayloadElement(requestPayload)
-            };
+                Payload = JsonSerializer.SerializeToElement(requestPayload, _serializerOptions)
+            }, _serializerOptions) + "\n";
 
-            var serialized = JsonSerializer.Serialize(envelope, _serializerOptions);
-            await _writer.WriteLineAsync(serialized).ConfigureAwait(false);
-
-            using var ctr = cancellationToken.Register(() => pending.TrySetCanceled(cancellationToken));
-            MessageEnvelope responseEnvelope;
+            await _writeLock.WaitAsync(timeout.Token).ConfigureAwait(false);
             try
             {
-                responseEnvelope = await pending.Task.ConfigureAwait(false);
-            }
-            catch (TaskCanceledException)
-            {
-                return BuildUnavailableResponse<TResponse>("Operation canceled.");
-            }
-            catch (Exception ex)
-            {
-                Debug.WriteLine($"NamedPipeClient: waiting for response failed ({ex.Message}).");
-                return BuildUnavailableResponse<TResponse>("I/O error during pipe communication.");
+                await stream.WriteAsync(Encoding.UTF8.GetBytes(line), timeout.Token).ConfigureAwait(false);
             }
             finally
             {
-                _pendingResponses.TryRemove(correlationId, out _);
+                _writeLock.Release();
             }
 
-            try
+            // The connection may have dropped before this request was registered; do not wait for a reply that cannot come.
+            if (!ReferenceEquals(stream, _stream))
             {
-                var commandResponse = JsonSerializer.Deserialize<CommandResponse<TResponse>>(responseEnvelope.Payload.GetRawText(), _serializerOptions);
-                if (commandResponse != null)
-                {
-                    return commandResponse;
-                }
-            }
-            catch (JsonException ex)
-            {
-                Debug.WriteLine($"Failed to deserialize response payload: {ex.Message}");
+                return Unavailable<TResponse>("The connection to the Cooldown service was lost.");
             }
 
-            return new CommandResponse<TResponse>
-            {
-                Success = false,
-                Error = new ErrorPayload
-                {
-                    Code = "InvalidPayload",
-                    Message = "Service response payload could not be parsed."
-                }
-            };
+            var response = await pending.Task.WaitAsync(timeout.Token).ConfigureAwait(false);
+            return response.Payload.Deserialize<CommandResponse<TResponse>>(_serializerOptions)
+                ?? Error<TResponse>("InvalidPayload", "The service sent an empty response.");
         }
         catch (OperationCanceledException)
         {
-            Debug.WriteLine("NamedPipeClient: send canceled.");
-            return BuildUnavailableResponse<TResponse>("Operation canceled.");
+            return Unavailable<TResponse>("The Cooldown service did not respond in time.");
         }
-        catch (IOException ex)
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException)
         {
-            CleanupStreams();
-            Debug.WriteLine($"NamedPipeClient: I/O error during send/receive ({ex.Message}).");
-            return BuildUnavailableResponse<TResponse>("I/O error during pipe communication.");
+            return Unavailable<TResponse>("The connection to the Cooldown service was lost.");
+        }
+        catch (JsonException)
+        {
+            return Error<TResponse>("InvalidPayload", "The service response could not be read.");
         }
         finally
         {
-            _sendLock.Release();
+            _pending.TryRemove(correlationId, out _);
         }
     }
 
     public async ValueTask DisposeAsync()
     {
-        CleanupStreams();
-        _sendLock.Dispose();
-        await Task.CompletedTask;
-    }
-
-    private JsonElement BuildPayloadElement<TRequest>(TRequest requestPayload)
-    {
-        var payloadObj = requestPayload is null ? new { } : (object)requestPayload;
-        var json = JsonSerializer.Serialize(payloadObj, payloadObj.GetType(), _serializerOptions);
-        return JsonDocument.Parse(json).RootElement.Clone();
-    }
-
-    private void EnsureListenLoop(CancellationToken cancellationToken = default)
-    {
-        if (_listenTask != null && !_listenTask.IsCompleted)
+        if (_disposed.IsCancellationRequested)
         {
             return;
         }
 
-        _listenCts?.Cancel();
-        _listenCts?.Dispose();
-        _listenCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-
-        if (_reader == null)
+        _disposed.Cancel();
+        if (_loop != null)
         {
-            return;
+            await _loop.ConfigureAwait(false);
         }
-
-        _listenTask = Task.Run(() => ListenAsync(_listenCts.Token), CancellationToken.None);
     }
 
-    private async Task ListenAsync(CancellationToken cancellationToken)
+    private async Task RunAsync(CancellationToken cancellationToken)
     {
-        var reader = _reader;
-        if (reader == null)
+        while (!cancellationToken.IsCancellationRequested)
         {
-            return;
-        }
-
-        try
-        {
-            while (!cancellationToken.IsCancellationRequested)
+            try
             {
-                var line = await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false);
-                if (line == null)
-                {
-                    FailAllPending(new IOException("Pipe disconnected."));
-                    CleanupStreams();
-                    break;
-                }
+                await using var stream = new NamedPipeClientStream(".", _pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+                await stream.ConnectAsync((int)ConnectTimeout.TotalMilliseconds, cancellationToken).ConfigureAwait(false);
+                await ReadUntilDisconnectedAsync(stream, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                // Not running yet, restarting, or access denied: keep trying.
+                Debug.WriteLine($"NamedPipeClient: {ex.GetType().Name}: {ex.Message}");
+            }
 
-                MessageEnvelope? envelope = null;
-                try
-                {
-                    envelope = JsonSerializer.Deserialize<MessageEnvelope>(line, _serializerOptions);
-                }
-                catch (JsonException ex)
-                {
-                    Debug.WriteLine($"Failed to deserialize incoming envelope: {ex.Message}");
-                }
-
-                if (envelope == null)
-                {
-                    continue;
-                }
-
-                if (string.Equals(envelope.MessageType, "Response", StringComparison.OrdinalIgnoreCase) &&
-                    !string.IsNullOrWhiteSpace(envelope.CorrelationId) &&
-                    _pendingResponses.TryRemove(envelope.CorrelationId, out var pending))
-                {
-                    pending.TrySetResult(envelope);
-                    continue;
-                }
-
-                if (string.Equals(envelope.MessageType, "Event", StringComparison.OrdinalIgnoreCase))
-                {
-                    DispatchEvent(envelope);
-                }
+            try
+            {
+                await Task.Delay(ReconnectDelay, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
             }
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+    }
+
+    private async Task ReadUntilDisconnectedAsync(NamedPipeClientStream stream, CancellationToken cancellationToken)
+    {
+        using var reader = new StreamReader(stream, new UTF8Encoding(false), false, 4096, leaveOpen: true);
+        _stream = stream;
+        try
         {
-            // Expected during shutdown.
+            Raise(() => ConnectionChanged?.Invoke(true));
+            while (await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false) is { } line)
+            {
+                HandleLine(line);
+            }
         }
-        catch (IOException ex)
+        finally
         {
-            Debug.WriteLine($"NamedPipeClient listener I/O error: {ex.Message}");
-            FailAllPending(ex);
-            CleanupStreams();
-        }
-        catch (Exception ex)
-        {
-            Debug.WriteLine($"NamedPipeClient listener error: {ex.Message}");
-            FailAllPending(ex);
-            CleanupStreams();
+            _stream = null;
+            foreach (var request in _pending.Values)
+            {
+                request.TrySetException(new IOException("Pipe disconnected."));
+            }
+
+            if (!cancellationToken.IsCancellationRequested)
+            {
+                Raise(() => ConnectionChanged?.Invoke(false));
+            }
         }
     }
 
-    private void DispatchEvent(MessageEnvelope envelope)
+    private void HandleLine(string line)
     {
-        if (!string.Equals(envelope.Command, "Lock.StateChanged", StringComparison.OrdinalIgnoreCase))
-        {
-            return;
-        }
-
         try
         {
-            var payload = JsonSerializer.Deserialize<LockStateChangedEventPayload>(envelope.Payload.GetRawText(), _serializerOptions);
-            if (payload != null)
+            var envelope = JsonSerializer.Deserialize<MessageEnvelope>(line, _serializerOptions);
+            if (envelope == null)
             {
-                LockStateChanged?.Invoke(payload);
+                return;
+            }
+
+            if (envelope.MessageType == "Response")
+            {
+                if (envelope.CorrelationId != null && _pending.TryGetValue(envelope.CorrelationId, out var pending))
+                {
+                    pending.TrySetResult(envelope);
+                }
+            }
+            else if (envelope.Command == "Lock.StateChanged")
+            {
+                var payload = envelope.Payload.Deserialize<LockStateChangedEventPayload>(_serializerOptions);
+                Raise(() => LockStateChanged?.Invoke(payload!));
+            }
+            else if (envelope.Command == "Apps.BlockEvent")
+            {
+                var payload = envelope.Payload.Deserialize<AppBlockedEventPayload>(_serializerOptions);
+                Raise(() => AppBlocked?.Invoke(payload!));
             }
         }
         catch (JsonException ex)
         {
-            Debug.WriteLine($"Failed to parse Lock.StateChanged event: {ex.Message}");
+            Debug.WriteLine($"NamedPipeClient: ignoring unreadable message ({ex.Message}).");
         }
     }
 
-    private void FailAllPending(Exception exception)
-    {
-        foreach (var kvp in _pendingResponses)
-        {
-            if (_pendingResponses.TryRemove(kvp.Key, out var pending))
-            {
-                pending.TrySetException(exception);
-            }
-        }
-    }
-
-    private void CleanupStreams()
+    /// <summary>
+    /// A failing subscriber must not take down the connection.
+    /// </summary>
+    private static void Raise(Action action)
     {
         try
         {
-            _listenCts?.Cancel();
+            action();
         }
-        catch
+        catch (Exception ex)
         {
-            // ignore cancellation errors
+            Debug.WriteLine($"NamedPipeClient: event handler failed ({ex.Message}).");
         }
-
-        _listenTask = null;
-        _listenCts?.Dispose();
-        _listenCts = null;
-
-        try
-        {
-            _writer?.Dispose();
-            _reader?.Dispose();
-            _stream?.Dispose();
-        }
-        catch
-        {
-            // ignore disposal errors
-        }
-        finally
-        {
-            _writer = null;
-            _reader = null;
-            _stream = null;
-        }
-
-        FailAllPending(new IOException("Pipe disconnected."));
     }
 
-    private static CommandResponse<TResponse> BuildUnavailableResponse<TResponse>(string message)
+    private static CommandResponse<T> Unavailable<T>(string message) => Error<T>("Unavailable", message);
+
+    private static CommandResponse<T> Error<T>(string code, string message) => new()
     {
-        return new CommandResponse<TResponse>
-        {
-            Success = false,
-            Error = new ErrorPayload
-            {
-                Code = "Unavailable",
-                Message = message
-            }
-        };
-    }
+        Success = false,
+        Error = new ErrorPayload { Code = code, Message = message }
+    };
 }

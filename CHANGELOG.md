@@ -7,14 +7,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 ### Added
-- Placeholder for upcoming Phase 2 features and fixes.
-- All future fixes **must** reference DX-IDs from the Phase 1 Test Report (D2-01 → D2-08).
+- The Windows service now closes blocked apps itself, so a lock keeps working when the desktop app is closed.
+- System processes can never be terminated, even if they are added to the blocked list.
+- VALORANT and the League of Legends match process are blocked along with the Riot Client.
+- Service tests, and a CI build on Windows that also installs and tests the real service.
 
 ### Fixed
-- No unreleased fixes documented yet.
+- **D2-01** — Locks are restored after a restart, also when running as a Windows service.
+- **D2-05**, **D2-06** — Selecting only League of Legends blocks the game, client and launcher.
+- Hard locks can no longer be canceled, replaced by a weaker lock, or emptied by unticking apps.
+- The desktop app reconnects to the service, and no longer hangs when the service is not running.
+- Signed-in users without administrator rights can connect to the service.
 
 ### Changed
-- No unreleased changes documented yet.
+- **D2-07** — During a hard lock apps can be added but not removed until the lock ends.
+- The desktop app needs the service to create locks and no longer closes apps itself.
 
 ---
 

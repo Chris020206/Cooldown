@@ -1,299 +1,231 @@
+using System.Collections.Concurrent;
 using System.IO.Pipes;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 using Cooldown.Service.IPC.Protocol;
+using Cooldown.Service.Options;
 using Cooldown.Service.State;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace Cooldown.Service.IPC;
 
 /// <summary>
-/// Named pipe server implementation for the v0.1 IPC contract (see docs/IPC-Contract-v0.1.md).
-/// - Transport: Windows named pipe, duplex, single client.
-/// - Framing: UTF-8 JSON, newline-delimited messages.
-/// - Behavior: one client at a time; request/response over a single connection.
+/// Named pipe server for the IPC contract (see docs/IPC-Contract-v0.1.md).
+/// Transport is newline-delimited UTF-8 JSON. Each client gets its own pipe instance,
+/// so a client that disconnects or hangs never blocks the next one.
 /// </summary>
-public sealed class NamedPipeServer : INamedPipeServer, IAsyncDisposable
+public sealed class NamedPipeServer : INamedPipeServer
 {
-    private const string PipeName = "Cooldown.Service.IPC";
+    private const int MaxClients = 8;
 
     private readonly ILogger<NamedPipeServer> _logger;
     private readonly ILockStateManager _lockStateManager;
-    private readonly JsonSerializerOptions _serializerOptions;
-    private readonly SemaphoreSlim _sendLock = new(1, 1);
-    private readonly object _sync = new();
+    private readonly string _pipeName;
+    private readonly JsonSerializerOptions _serializerOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+    };
+    private readonly ConcurrentDictionary<Guid, Client> _clients = new();
+    private readonly DateTimeOffset _serviceStart = DateTimeOffset.UtcNow;
 
-    private NamedPipeServerStream? _server;
-    private StreamReader? _reader;
-    private StreamWriter? _writer;
-    private Task? _clientLoopTask;
-    private Task? _acceptTask;
-    private DateTimeOffset _serviceStart = DateTimeOffset.UtcNow;
-
-    public NamedPipeServer(ILogger<NamedPipeServer> logger, ILockStateManager lockStateManager)
+    public NamedPipeServer(ILogger<NamedPipeServer> logger, ILockStateManager lockStateManager, IOptions<ServiceOptions> options)
     {
         _logger = logger;
         _lockStateManager = lockStateManager;
-        _serializerOptions = new JsonSerializerOptions
+        _pipeName = options.Value.PipeName;
+        _lockStateManager.LockChanged += (state, reason) => _ = BroadcastAsync("Lock.StateChanged", new LockStateChangedEventPayload
         {
-            PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-            WriteIndented = false
-        };
+            HasActiveLock = state != null,
+            Lock = state == null ? null : BuildLockSnapshot(state, DateTimeOffset.UtcNow),
+            Reason = reason
+        });
     }
 
-    public async Task EnsureStartedAsync(CancellationToken cancellationToken)
+    public async Task RunAsync(CancellationToken cancellationToken)
     {
-        if (_server != null)
+        using var slots = new SemaphoreSlim(MaxClients, MaxClients);
+        while (!cancellationToken.IsCancellationRequested)
         {
-            return;
-        }
-
-        lock (_sync)
-        {
-            if (_server != null)
-            {
-                return;
-            }
-
-            _server = new NamedPipeServerStream(
-                PipeName,
-                PipeDirection.InOut,
-                maxNumberOfServerInstances: 1,
-                transmissionMode: PipeTransmissionMode.Byte,
-                options: PipeOptions.Asynchronous | PipeOptions.WriteThrough);
-            _logger.LogInformation("Named pipe server listening on \\.\\pipe\\{PipeName}.", PipeName);
-        }
-
-        await BeginAcceptAsync(cancellationToken).ConfigureAwait(false);
-    }
-
-    public async Task PollAsync(CancellationToken cancellationToken)
-    {
-        await EnsureStartedAsync(cancellationToken).ConfigureAwait(false);
-
-        if (_server == null)
-        {
-            return;
-        }
-
-        // If accept task faulted/canceled, reset server to allow a new listener.
-        if (_acceptTask != null && _acceptTask.IsCompleted)
-        {
-            if (_acceptTask.IsFaulted)
-            {
-                _logger.LogError(_acceptTask.Exception, "Pipe accept task faulted; restarting listener.");
-            }
-
-            var wasConnected = _server?.IsConnected == true;
-            _acceptTask = null;
-            if (wasConnected && _clientLoopTask == null && _server != null)
-            {
-                InitializeClientStreams();
-                _clientLoopTask = RunClientLoopAsync(_server, _reader!, _writer!, cancellationToken);
-                _logger.LogInformation("Named pipe client connected.");
-            }
-            else if (_server is { IsConnected: false })
-            {
-                await BeginAcceptAsync(cancellationToken).ConfigureAwait(false);
-            }
-        }
-
-        // If client loop completed (disconnect/error), cleanup and restart listener.
-        if (_clientLoopTask != null && _clientLoopTask.IsCompleted)
-        {
-            if (_clientLoopTask.IsFaulted)
-            {
-                _logger.LogError(_clientLoopTask.Exception, "Pipe client loop faulted; resetting connection.");
-            }
-
-            await CleanupClientAsync().ConfigureAwait(false);
-            await BeginAcceptAsync(cancellationToken).ConfigureAwait(false);
-        }
-    }
-
-    public async Task BroadcastLockStateAsync(string reason, CancellationToken cancellationToken)
-    {
-        var current = await _lockStateManager.GetCurrentLockAsync(cancellationToken).ConfigureAwait(false);
-        await SendLockStateChangedEventAsync(current, reason, cancellationToken).ConfigureAwait(false);
-    }
-
-    public async ValueTask DisposeAsync()
-    {
-        await CleanupClientAsync().ConfigureAwait(false);
-        _server?.Dispose();
-    }
-
-    private Task BeginAcceptAsync(CancellationToken cancellationToken)
-    {
-        if (_server == null)
-        {
-            return Task.CompletedTask;
-        }
-
-        if (_server.IsConnected)
-        {
-            return Task.CompletedTask;
-        }
-
-        if (_acceptTask == null)
-        {
-            _acceptTask = WaitForConnectionAsyncSafe(_server, cancellationToken);
-        }
-
-            if (_acceptTask.IsCompletedSuccessfully)
-            {
-                _acceptTask = null;
-                InitializeClientStreams();
-                _clientLoopTask = RunClientLoopAsync(_server, _reader!, _writer!, cancellationToken);
-                _logger.LogInformation("Named pipe client connected.");
-            }
-
-        return Task.CompletedTask;
-    }
-
-    private Task WaitForConnectionAsyncSafe(NamedPipeServerStream server, CancellationToken cancellationToken)
-    {
-        return Task.Run(async () =>
-        {
+            NamedPipeServerStream? pipe = null;
+            var slotTaken = false;
             try
             {
-                await server.WaitForConnectionAsync(cancellationToken).ConfigureAwait(false);
+                await slots.WaitAsync(cancellationToken).ConfigureAwait(false);
+                slotTaken = true;
+                pipe = CreatePipe();
+                await pipe.WaitForConnectionAsync(cancellationToken).ConfigureAwait(false);
+                _ = ServeAsync(pipe, slots, cancellationToken);
+                pipe = null;
+                slotTaken = false;
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
-                // Expected when shutting down.
+                break;
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Error while waiting for pipe connection.");
-                throw;
+                _logger.LogError(ex, "Could not accept a pipe client; retrying.");
+                await Task.Delay(1000, CancellationToken.None).ConfigureAwait(false);
             }
-        }, cancellationToken);
+            finally
+            {
+                pipe?.Dispose();
+                if (slotTaken)
+                {
+                    slots.Release();
+                }
+            }
+        }
     }
 
-    private void InitializeClientStreams()
+    public async Task BroadcastAsync(string eventName, object payload)
     {
-        if (_server == null)
+        var envelope = new MessageEnvelope
         {
-            return;
+            ProtocolVersion = 1,
+            MessageType = "Event",
+            Command = eventName,
+            TimestampUtc = DateTimeOffset.UtcNow,
+            Payload = JsonSerializer.SerializeToElement(payload, _serializerOptions)
+        };
+
+        await Task.WhenAll(_clients.Values.Select(client => SendAsync(client, envelope))).ConfigureAwait(false);
+    }
+
+    private NamedPipeServerStream CreatePipe()
+    {
+        const PipeOptions pipeOptions = PipeOptions.Asynchronous | PipeOptions.WriteThrough;
+        if (!OperatingSystem.IsWindows())
+        {
+            return new NamedPipeServerStream(_pipeName, PipeDirection.InOut, MaxClients, PipeTransmissionMode.Byte, pipeOptions);
         }
 
-        _reader = new StreamReader(_server, new UTF8Encoding(false), detectEncodingFromByteOrderMarks: false, bufferSize: 4096, leaveOpen: true);
-        _writer = new StreamWriter(_server, new UTF8Encoding(false)) { AutoFlush = true };
+        // The service runs as SYSTEM, whose default pipe permissions only let normal users read.
+        // Signed-in users get read/write; only the service account and administrators get full control.
+        var security = new PipeSecurity();
+        void Allow(SecurityIdentifier sid, PipeAccessRights rights) =>
+            security.AddAccessRule(new PipeAccessRule(sid, rights, AccessControlType.Allow));
+
+        using var identity = WindowsIdentity.GetCurrent();
+        Allow(identity.User!, PipeAccessRights.FullControl);
+        Allow(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), PipeAccessRights.FullControl);
+        Allow(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null), PipeAccessRights.FullControl);
+        Allow(new SecurityIdentifier(WellKnownSidType.InteractiveSid, null), PipeAccessRights.ReadWrite);
+
+        return NamedPipeServerStreamAcl.Create(_pipeName, PipeDirection.InOut, MaxClients, PipeTransmissionMode.Byte, pipeOptions, 0, 0, security);
     }
 
-    private async Task RunClientLoopAsync(NamedPipeServerStream server, StreamReader reader, StreamWriter writer, CancellationToken cancellationToken)
+    private async Task ServeAsync(NamedPipeServerStream pipe, SemaphoreSlim slots, CancellationToken cancellationToken)
     {
+        var id = Guid.NewGuid();
         try
         {
-            while (!cancellationToken.IsCancellationRequested && server.IsConnected)
-            {
-                var line = await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false);
-                if (line == null)
-                {
-                    _logger.LogInformation("Named pipe client disconnected.");
-                    break;
-                }
+            using var reader = new StreamReader(pipe, new UTF8Encoding(false), false, 4096, leaveOpen: true);
+            var client = new Client(pipe);
+            _clients[id] = client;
+            _logger.LogInformation("Desktop client connected.");
 
-                MessageEnvelope? envelope = null;
+            while (await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false) is { } line)
+            {
+                MessageEnvelope? envelope;
                 try
                 {
                     envelope = JsonSerializer.Deserialize<MessageEnvelope>(line, _serializerOptions);
                 }
                 catch (JsonException ex)
                 {
-                    _logger.LogWarning(ex, "Failed to parse incoming IPC message: {Line}", line);
+                    _logger.LogWarning(ex, "Ignoring an unreadable IPC message.");
                     continue;
                 }
 
-                if (envelope == null)
+                if (envelope != null && string.Equals(envelope.MessageType, "Command", StringComparison.OrdinalIgnoreCase))
                 {
-                    continue;
+                    await SendAsync(client, await HandleCommandAsync(envelope, cancellationToken).ConfigureAwait(false)).ConfigureAwait(false);
                 }
-
-                _logger.LogInformation("Received IPC command {Command}.", envelope.Command);
-                await HandleEnvelopeAsync(envelope, cancellationToken).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            // Graceful shutdown.
+            // Service is stopping.
         }
-        catch (IOException ex)
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException)
         {
-            _logger.LogWarning(ex, "Named pipe IO error; client loop ending.");
+            _logger.LogDebug(ex, "Pipe closed.");
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Unhandled exception in pipe client loop.");
+            _logger.LogError(ex, "Unexpected error while serving a pipe client.");
         }
         finally
         {
-            await CleanupClientAsync().ConfigureAwait(false);
+            _clients.TryRemove(id, out _);
+            await pipe.DisposeAsync().ConfigureAwait(false);
+            try
+            {
+                slots.Release();
+            }
+            catch (ObjectDisposedException)
+            {
+                // The accept loop has already ended.
+            }
+
+            _logger.LogInformation("Desktop client disconnected.");
         }
     }
 
-    private async Task HandleEnvelopeAsync(MessageEnvelope envelope, CancellationToken cancellationToken)
+    private async Task<MessageEnvelope> HandleCommandAsync(MessageEnvelope envelope, CancellationToken cancellationToken)
     {
-        if (!string.Equals(envelope.MessageType, "Command", StringComparison.OrdinalIgnoreCase))
-        {
-            _logger.LogWarning("Ignoring non-command message type: {MessageType}", envelope.MessageType);
-            return;
-        }
-
-        object responsePayload;
+        object payload;
         try
         {
-            responsePayload = await DispatchCommandAsync(envelope, cancellationToken).ConfigureAwait(false);
+            payload = await DispatchCommandAsync(envelope, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception ex)
+        catch (HardLockActiveException ex)
+        {
+            payload = CommandResponse.FromError("HardLockActive", ex.Message);
+        }
+        catch (JsonException)
+        {
+            payload = CommandResponse.FromError("InvalidArguments", "Invalid payload.");
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             _logger.LogError(ex, "Error handling command {Command}.", envelope.Command);
-            responsePayload = CommandResponse.FromError("InternalError", "Service failed to process the command.");
+            payload = CommandResponse.FromError("InternalError", "Service failed to process the command.");
         }
 
-        var response = new MessageEnvelope
+        return new MessageEnvelope
         {
             ProtocolVersion = envelope.ProtocolVersion,
             MessageType = "Response",
             Command = envelope.Command,
             CorrelationId = envelope.CorrelationId,
             TimestampUtc = DateTimeOffset.UtcNow,
-            Payload = JsonSerializer.SerializeToElement(responsePayload, _serializerOptions)
+            Payload = JsonSerializer.SerializeToElement(payload, _serializerOptions)
         };
-
-        await SendEnvelopeAsync(response, cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task<bool> SendEnvelopeAsync(MessageEnvelope envelope, CancellationToken cancellationToken)
+    private async Task SendAsync(Client client, MessageEnvelope envelope)
     {
-        if (_writer == null)
-        {
-            _logger.LogDebug("No connected client to send envelope for command {Command}.", envelope.Command);
-            return false;
-        }
-
-        var json = JsonSerializer.Serialize(envelope, _serializerOptions);
-
-        await _sendLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        var bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(envelope, _serializerOptions) + "\n");
+        await client.SendLock.WaitAsync().ConfigureAwait(false);
         try
         {
-            await _writer.WriteLineAsync(json).ConfigureAwait(false);
-            return true;
+            // A client that stops reading must not stall the service.
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await client.Pipe.WriteAsync(bytes, timeout.Token).ConfigureAwait(false);
         }
-        catch (IOException ex)
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException or OperationCanceledException)
         {
-            _logger.LogWarning(ex, "Failed to send IPC envelope {Command}.", envelope.Command);
-            return false;
-        }
-        catch (ObjectDisposedException ex)
-        {
-            _logger.LogWarning(ex, "Writer disposed while sending IPC envelope {Command}.", envelope.Command);
-            return false;
+            _logger.LogDebug(ex, "Could not send {Command}; dropping the client.", envelope.Command);
+            await client.Pipe.DisposeAsync().ConfigureAwait(false);
         }
         finally
         {
-            _sendLock.Release();
+            client.SendLock.Release();
         }
     }
 
@@ -305,7 +237,7 @@ public sealed class NamedPipeServer : INamedPipeServer, IAsyncDisposable
             "Lock.GetState" => await HandleLockGetStateAsync(cancellationToken).ConfigureAwait(false),
             "Lock.Cancel" => await HandleLockCancelAsync(cancellationToken).ConfigureAwait(false),
             "Lock.Create" => await HandleLockCreateAsync(envelope.Payload, cancellationToken).ConfigureAwait(false),
-            // TODO: Apps.* commands in later steps.
+            "Apps.UpdateBlocked" => await HandleUpdateBlockedAsync(envelope.Payload, cancellationToken).ConfigureAwait(false),
             _ => CommandResponse.FromError("NotImplemented", "Command not implemented in this phase.")
         };
     }
@@ -360,24 +292,29 @@ public sealed class NamedPipeServer : INamedPipeServer, IAsyncDisposable
 
     private async Task<object> HandleLockCancelAsync(CancellationToken cancellationToken)
     {
-        var current = await _lockStateManager.GetCurrentLockAsync(cancellationToken).ConfigureAwait(false);
-        if (current == null)
-        {
-            _logger.LogInformation("Lock.Cancel: no active lock to cancel.");
-            return new CommandResponse
-            {
-                Success = true,
-                Result = new { canceled = false, reason = "NoActiveLock" }
-            };
-        }
-
-        await _lockStateManager.CancelLockAsync(cancellationToken).ConfigureAwait(false);
-        _logger.LogInformation("Lock.Cancel: canceled lock {LockId} type={Type}.", current.Id, current.Type);
-        await BroadcastLockStateAsync("Canceled", cancellationToken).ConfigureAwait(false);
+        var canceled = await _lockStateManager.CancelLockAsync(cancellationToken).ConfigureAwait(false);
         return new CommandResponse
         {
             Success = true,
-            Result = new { canceled = true, previousLockId = current.Id }
+            Result = canceled == null
+                ? (object)new { canceled = false, reason = "NoActiveLock" }
+                : new { canceled = true, previousLockId = canceled.Id }
+        };
+    }
+
+    private async Task<object> HandleUpdateBlockedAsync(JsonElement payload, CancellationToken cancellationToken)
+    {
+        if (payload.ValueKind != JsonValueKind.Object ||
+            payload.Deserialize<UpdateBlockedAppsRequest>(_serializerOptions)?.BlockedApps is not { } apps)
+        {
+            return CommandResponse.FromError("InvalidArguments", "blockedApps is required.");
+        }
+
+        var updated = await _lockStateManager.UpdateBlockedAppsAsync(apps, cancellationToken).ConfigureAwait(false);
+        return new CommandResponse
+        {
+            Success = true,
+            Result = new { updated = updated != null, blockedApps = updated?.BlockedApps ?? Array.Empty<string>() }
         };
     }
 
@@ -399,7 +336,7 @@ public sealed class NamedPipeServer : INamedPipeServer, IAsyncDisposable
             return CommandResponse.FromError("InvalidArguments", "DurationSeconds must be positive.");
         }
 
-        if (!Enum.TryParse<LockType>(request.Type, ignoreCase: true, out var lockType))
+        if (!Enum.TryParse<LockType>(request.Type, ignoreCase: true, out var lockType) || !Enum.IsDefined(lockType))
         {
             return CommandResponse.FromError("InvalidArguments", "Invalid lock type.");
         }
@@ -422,7 +359,6 @@ public sealed class NamedPipeServer : INamedPipeServer, IAsyncDisposable
         }
 
         _logger.LogInformation("Lock.Create succeeded (type={Type}, expiresAt={ExpiresAt}).", lockState.Type, lockState.ExpiresAt);
-        await BroadcastLockStateAsync("Created", cancellationToken).ConfigureAwait(false);
         return new CommandResponse
         {
             Success = true,
@@ -459,79 +395,8 @@ public sealed class NamedPipeServer : INamedPipeServer, IAsyncDisposable
         };
     }
 
-    private async Task SendLockStateChangedEventAsync(LockState? lockState, string reason, CancellationToken cancellationToken)
+    private sealed record Client(NamedPipeServerStream Pipe)
     {
-        if (_server == null || _writer == null || !_server.IsConnected)
-        {
-            _logger.LogDebug("Lock.StateChanged event not sent (no connected client).");
-            return;
-        }
-
-        var now = DateTimeOffset.UtcNow;
-        var payload = lockState == null
-            ? new LockStateChangedEventPayload { HasActiveLock = false, Reason = reason }
-            : new LockStateChangedEventPayload { HasActiveLock = true, Lock = BuildLockSnapshot(lockState, now), Reason = reason };
-
-        var envelope = new MessageEnvelope
-        {
-            ProtocolVersion = 1,
-            MessageType = "Event",
-            Command = "Lock.StateChanged",
-            CorrelationId = null,
-            TimestampUtc = now,
-            Payload = JsonSerializer.SerializeToElement(payload, _serializerOptions)
-        };
-
-        var isActive = lockState != null;
-        var remainingSeconds = lockState == null ? 0 : Math.Max(0, (int)(lockState.ExpiresAt - now).TotalSeconds);
-        var lockType = lockState?.Type.ToString() ?? "None";
-
-        var sent = await SendEnvelopeAsync(envelope, cancellationToken).ConfigureAwait(false);
-        if (sent)
-        {
-            _logger.LogInformation("Lock.StateChanged event sent: isActive={IsActive}, type={Type}, remainingSeconds={RemainingSeconds}, reason={Reason}.", isActive, lockType, remainingSeconds, reason);
-        }
-    }
-
-    private async Task CleanupClientAsync()
-    {
-        try
-        {
-            if (_clientLoopTask != null && !_clientLoopTask.IsCompleted)
-            {
-                await _clientLoopTask.ConfigureAwait(false);
-            }
-        }
-        catch
-        {
-            // Swallow; we are tearing down.
-        }
-
-        if (_writer != null)
-        {
-            await _writer.FlushAsync().ConfigureAwait(false);
-            _writer.Dispose();
-        }
-
-        _reader?.Dispose();
-
-        if (_server != null)
-        {
-            try
-            {
-                if (_server.IsConnected)
-                {
-                    _server.Disconnect();
-                }
-            }
-            catch
-            {
-                // ignore
-            }
-        }
-
-        _writer = null;
-        _reader = null;
-        _clientLoopTask = null;
+        public SemaphoreSlim SendLock { get; } = new(1, 1);
     }
 }

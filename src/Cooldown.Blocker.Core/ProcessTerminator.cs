@@ -8,15 +8,6 @@ namespace Cooldown.Blocker.Core;
 
 public static class ProcessTerminator
 {
-    private static readonly HashSet<string> ProtectedProcessNames = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "Cooldown",
-        "Cooldown.Desktop",
-        "Cooldown.Service",
-        "Cooldown.Blocker",
-        "Cooldown.Blocker.Core"
-    };
-
     public static ProcessTerminationSummary TerminateRunningBlockedProcesses(
         IEnumerable<string> blockedProcessNames,
         Func<int, string, ProcessTerminationResult> terminator,
@@ -127,7 +118,7 @@ public static class ProcessTerminator
             try
             {
                 var normalizedName = NormalizeName(process.ProcessName);
-                if (process.Id == currentProcessId || ProtectedProcessNames.Contains(normalizedName))
+                if (process.Id == currentProcessId || ProtectedProcesses.Contains(normalizedName))
                 {
                     continue;
                 }
@@ -139,7 +130,7 @@ public static class ProcessTerminator
                     ? info!.ExecutableBaseName
                     : TryGetExecutableBaseName(process);
 
-                if (!string.IsNullOrWhiteSpace(executableBaseName) && ProtectedProcessNames.Contains(executableBaseName))
+                if (!string.IsNullOrWhiteSpace(executableBaseName) && ProtectedProcesses.Contains(executableBaseName))
                 {
                     continue;
                 }

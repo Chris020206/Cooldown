@@ -12,7 +12,8 @@ public interface ILockIpcClient
 
     Task<CommandResponse<LockStateResponse>> GetLockStateAsync(CancellationToken cancellationToken = default);
 
-    Task StartListeningAsync(CancellationToken cancellationToken = default);
-
-    event Action<LockStateChangedEventPayload>? LockStateChanged;
+    /// <summary>
+    /// Changes the apps blocked by the active lock. During a hard lock the service only adds apps.
+    /// </summary>
+    Task<CommandResponse<UpdateBlockedAppsResponse>> UpdateBlockedAppsAsync(UpdateBlockedAppsRequest request, CancellationToken cancellationToken = default);
 }
