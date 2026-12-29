@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Privacy: Cooldown.gg</title>
+  <meta name="description" content="What Cooldown stores about you, why, and how to remove it.">
+  <link rel="icon" href="/favicon.ico">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="wrap top">
+    <a class="brand" href="/">Cooldown.gg</a>
+    <a href="/#how">How it works</a>
+    <a href="/#pricing">Pricing</a>
+  </header>
+  <main class="wrap text">
+    <h1>Privacy</h1>
+    <p class="muted">Last updated [DATE]</p>
+    <p>The short version: the server knows that you have an account and whether it is paid for. It does not know what you play, what you block or when.</p>
+
+    <h2>What stays on your computer</h2>
+    <p>The apps you block, your locks, the activity list and the reasons you write for an emergency unlock. They are never sent to us. Uninstalling Cooldown leaves these files in place, so that a hard lock can’t be escaped by reinstalling. You can delete them yourself from <code>%ProgramData%\CooldownGG</code> and <code>%AppData%\CooldownGG</code>.</p>
+
+    <h2>What we store</h2>
+    <ul>
+      <li><b>Your email address</b>, to sign you in and send codes.</li>
+      <li><b>Your password</b>, only as a hash that can’t be turned back into the password.</li>
+      <li><b>Your computers</b>: the computer’s name, when it was last used, and a hash of a random id that the app makes up. This enforces the limit of three.</li>
+      <li><b>Your trial and subscription</b>: status, dates and a customer number at Stripe. We never see your card number.</li>
+      <li><b>Account events</b>, such as “signed in” or “changed password”, for security.</li>
+    </ul>
+    <p>Our server also handles your IP address when you connect, to answer you and to stop password guessing. Our hosting provider may keep it in technical logs for a short time.</p>
+
+    <h2>Why we are allowed to</h2>
+    <p>We need the account and subscription details to give you the service you signed up for (contract). We keep account events and limit sign-in attempts to protect accounts (legitimate interest).</p>
+
+    <h2>Who else handles it</h2>
+    <ul>
+      <li><b>Stripe</b> sells the subscription and handles the payment, tax and receipts, under <a href="https://stripe.com/privacy">its own privacy policy</a>.</li>
+      <li><b>Mailgun</b> sends our emails, from servers in the EU.</li>
+      <li><b>[HOSTING PROVIDER]</b> runs our server and database in [REGION].</li>
+      <li><b>GitHub</b> hosts the download.</li>
+    </ul>
+    <p>We don’t sell your data, and there are no ads. This website sets no cookies and has no tracking.</p>
+
+    <h2>How long we keep it</h2>
+    <ul>
+      <li>Your account, for as long as you have it. If you delete it, it is removed at once, apart from backups that expire within [BACKUP DAYS] days.</li>
+      <li>Addresses that were never confirmed: 7 days, or until the next daily cleanup after that.</li>
+      <li>Account events: 12 months.</li>
+      <li>Stripe keeps payment records for as long as the law requires.</li>
+    </ul>
+
+    <h2>Your rights</h2>
+    <p>You can delete your account in the app, under Account. You can also ask us for a copy of your data, ask us to correct it, or object to how we use it: write to <a href="mailto:support@cooldown.gg">support@cooldown.gg</a>. If you think we handle your data wrongly, you can complain to the data protection authority where you live. In Sweden that is <a href="https://www.imy.se/en/">IMY</a>.</p>
+
+    <h2>Who is responsible</h2>
+    <p>[COMPANY NAME], [ORGANIZATION NUMBER], [ADDRESS], Sweden. Email <a href="mailto:support@cooldown.gg">support@cooldown.gg</a>.</p>
+  </main>
+  <footer class="wrap">
+    <span>Cooldown.gg</span>
+    <a href="/privacy/">Privacy</a>
+    <a href="/terms/">Terms</a>
+    <a href="/refunds/">Refunds</a>
+    <a href="mailto:support@cooldown.gg">support@cooldown.gg</a>
+  </footer>
+</body>
+</html>

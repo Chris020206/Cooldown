@@ -7,6 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 ### Added
+- A website with draft privacy, terms and refund pages (`website/`). It is not published yet.
 - An account window: sign up, sign in, reset the password, subscribe, manage the subscription and delete the account. Builds without a server do not show it, and need no account.
 - A backend for accounts, computers and subscriptions (`backend/`).
 - An installer with both the desktop app and the service. It upgrades in place and does not need .NET on the computer.
