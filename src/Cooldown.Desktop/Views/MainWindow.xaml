@@ -16,6 +16,7 @@
             <ResourceDictionary.MergedDictionaries>
                 <ResourceDictionary Source="/Cooldown.Desktop;component/Themes/Theme.xaml" />
             </ResourceDictionary.MergedDictionaries>
+            <vm:CollapsedWhenTrueConverter x:Key="CollapsedWhenTrue" />
             <vm:NotConverter x:Key="Not" />
             <vm:MinutesConverter x:Key="Minutes" />
             <DataTemplate x:Key="MinutesTemplate">
@@ -48,7 +49,7 @@
                     <StackPanel>
                         <TextBlock Text="Lock" Style="{StaticResource SectionTitle}" />
                         <TextBlock Text="{Binding StatusMessage}" Foreground="{StaticResource MutedText}" TextWrapping="Wrap" Margin="0,6,0,0" />
-                        <TextBlock Text="{Binding ErrorMessage}" Foreground="{StaticResource ErrorText}" TextWrapping="Wrap" />
+                        <TextBlock Text="{Binding ErrorMessage}" Style="{StaticResource ErrorLine}" />
 
                         <Border Background="{StaticResource ItemBackground}" CornerRadius="8" Padding="16" Margin="0,12,0,0"
                                 Visibility="{Binding LockStatus.IsActive, Converter={StaticResource VisibleWhenTrue}}">
@@ -71,10 +72,12 @@
                                         <Button Content="Unlock" Command="{Binding Emergency.ConfirmCommand}" />
                                     </StackPanel>
                                 </StackPanel>
-                                <TextBlock Text="{Binding Emergency.Error}" Foreground="{StaticResource ErrorText}" TextWrapping="Wrap" />
+                                <TextBlock Text="{Binding Emergency.Error}" Style="{StaticResource ErrorLine}" />
                             </StackPanel>
                         </Border>
 
+                        <!-- Hidden during an emergency unlock, so that question stands alone. -->
+                        <StackPanel Visibility="{Binding Emergency.IsPending, Converter={StaticResource CollapsedWhenTrue}}">
                         <TextBlock Text="Duration" Style="{StaticResource Label}" />
                         <ListBox Style="{StaticResource Chips}" ItemsSource="{Binding PresetDurations}" SelectedItem="{Binding SelectedDuration}"
                                  ItemTemplate="{StaticResource MinutesTemplate}" AutomationProperties.Name="Duration"
@@ -91,6 +94,7 @@
                         <TextBlock Text="Soft locks can be canceled at any time. Hard locks run until the time is up." Foreground="{StaticResource MutedText}" FontSize="12" TextWrapping="Wrap" />
 
                         <Button Content="Start lock" Command="{Binding CreateLockCommand}" Style="{StaticResource PrimaryButton}" Margin="0,16,0,0" Padding="14,10" />
+                        </StackPanel>
                     </StackPanel>
                 </ScrollViewer>
             </Border>
@@ -177,7 +181,7 @@
                         <TextBlock Text="Default duration" Style="{StaticResource Label}" Margin="0,12,0,6" />
                         <ListBox Style="{StaticResource Chips}" ItemsSource="{Binding DurationChoices}" SelectedItem="{Binding DefaultDurationMinutes}"
                                  ItemTemplate="{StaticResource MinutesTemplate}" AutomationProperties.Name="Default duration" />
-                        <TextBlock Text="{Binding Error}" Foreground="{StaticResource ErrorText}" TextWrapping="Wrap" />
+                        <TextBlock Text="{Binding Error}" Style="{StaticResource ErrorLine}" />
                         <TextBlock Text="{Binding Version}" FontSize="12" Foreground="{StaticResource MutedText}" />
                     </StackPanel>
                 </Border>
