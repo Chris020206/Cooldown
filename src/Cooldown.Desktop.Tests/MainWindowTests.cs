@@ -38,6 +38,7 @@ public sealed class MainWindowTests
         app.ViewModel.CreateLockCommand.Execute(null);
         await app.UntilAsync(() => app.ViewModel.LockStatus.IsActive);
         Assert.False(app.ViewModel.CancelLockCommand.CanExecute(null));
+        app.WebsiteScreenshot();
 
         var emergency = app.ViewModel.Emergency;
         emergency.RequestCommand.Execute(null);
@@ -156,7 +157,7 @@ public sealed class MainWindowTests
         app.Screenshot("9-trial", app.AccountWindow);
 
         app.ViewModel.CreateLockCommand.Execute(null);
-        await app.UntilAsync(() => app.ViewModel.LockStatus.IsActive);
+        await app.UntilAsync(() => app.ViewModel.LockStatus.IsActive && app.ViewModel.CreateLockCommand.CanExecute(null));
 
         // The trial ends: the lock goes on, but a new one needs a subscription.
         app.Server.Status = "none";
@@ -333,6 +334,23 @@ public sealed class MainWindowTests
                 Assert.True(DateTime.UtcNow < deadline, $"Condition was not met in time. Status: {ViewModel.StatusMessage} Error: {ViewModel.ErrorMessage}");
                 await Task.Delay(50);
             }
+        }
+
+        /// <summary>
+        /// The picture on the website. Real app names are only shown, never saved or sent to the service.
+        /// </summary>
+        public void WebsiteScreenshot()
+        {
+            var apps = ViewModel.BlockedApps.ToList();
+            ViewModel.BlockedApps.Clear();
+            foreach (var (name, enabled) in new[] { ("Counter-Strike 2", true), ("Discord", false), ("League of Legends", true), ("RiotClientServices", true), ("Steam", true), ("VALORANT", true) })
+            {
+                ViewModel.BlockedApps.Add(new BlockedAppViewModel(name, enabled));
+            }
+
+            Screenshot("website");
+            ViewModel.BlockedApps.Clear();
+            apps.ForEach(ViewModel.BlockedApps.Add);
         }
 
         public void Screenshot(string name, Window? window = null)
